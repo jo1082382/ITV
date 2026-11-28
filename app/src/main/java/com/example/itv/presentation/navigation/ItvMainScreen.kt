@@ -4,9 +4,6 @@ import com.example.itv.domain.goals.HomeGoalRow
 
 import com.example.itv.presentation.usage.SleepEstimationTabContent
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -16,15 +13,26 @@ import com.example.itv.MainActivity
 import com.example.itv.presentation.auth.AccountSettingsScreen
 import com.example.itv.presentation.coaching.CoachingSettingsScreen
 import com.example.itv.composition.AuthComposition
+import com.example.itv.domain.support.FaqCategory
+import com.example.itv.domain.support.SupportTab
 import com.example.itv.presentation.permissions.PermissionSettingsActivity
+import com.example.itv.infrastructure.coaching.MailboxNavigationBus
+import com.example.itv.infrastructure.coaching.WeeklyMailboxStore
+import com.example.itv.infrastructure.support.SupportFirestoreRepository
+import com.example.itv.infrastructure.support.SupportInquiryStore
 import com.example.itv.infrastructure.theme.UserThemeStore
+import com.example.itv.presentation.mailbox.MailboxHeaderIcon
+import com.example.itv.presentation.mailbox.WeeklyMailboxDialog
+import com.example.itv.presentation.support.AdminSupportCenterScreen
+import com.example.itv.presentation.support.SupportCenterScreen
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
@@ -48,14 +56,18 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onPlaced
@@ -77,8 +89,9 @@ import com.example.itv.presentation.usage.StampRitualRequest
 import com.example.itv.presentation.usage.stampInkColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.YearMonth
@@ -102,14 +115,41 @@ fun ItvMainScreen(
     val rootContext = LocalContext.current
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
+    var mailboxOpen by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = mailboxOpen) { mailboxOpen = false }
     var showAccountSettings by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showAccountSettings) { showAccountSettings = false }
     var showCoachingSettings by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showCoachingSettings) { showCoachingSettings = false }
+    var showSupportCenter by rememberSaveable { mutableStateOf(false) }
+    var supportInitialTab by rememberSaveable { mutableStateOf(SupportTab.FAQ) }
+    var supportInitialFaqCategory by rememberSaveable { mutableStateOf(FaqCategory.ALL) }
+    BackHandler(enabled = showSupportCenter) { showSupportCenter = false }
+    var showAdminSupportCenter by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showAdminSupportCenter) { showAdminSupportCenter = false }
     var showCoaching by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = !settingsOpen && !showAccountSettings && !showCoachingSettings && (activeTab != "home" || showCoaching)) {
+    BackHandler(enabled = !settingsOpen && !mailboxOpen && !showAccountSettings && !showCoachingSettings && !showSupportCenter && !showAdminSupportCenter && (activeTab != "home" || showCoaching)) {
         if (showCoaching) showCoaching = false else onSelectTab("home")
     }
+    // Deferred lightweight sync for Customer Center replies & admin flag (keeps cold start at 0 extra work)
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(2_000L)
+        SupportInquiryStore.refreshFromCloud(rootContext)
+    }
+    // Isolate notification-tap navigation bus into a leaf composable so ItvMainScreen itself
+    // does not recompose when MailboxNavigationBus or WeeklyMailboxStore.letters emits.
+    MailboxNavigationEffect(
+        onOpenMailbox = {
+            settingsOpen = false
+            showAccountSettings = false
+            showCoachingSettings = false
+            showSupportCenter = false
+            showAdminSupportCenter = false
+            showCoaching = false
+            onSelectTab("home")
+            mailboxOpen = true
+        }
+    )
 
     // Full-screen "도장 쾅!" stamp ritual state & once-per-day morning auto-launch for yesterday
     var activeStampRitual by remember { mutableStateOf<StampRitualRequest?>(null) }
@@ -121,19 +161,29 @@ fun ItvMainScreen(
     var morningCheckTick by remember { mutableIntStateOf(0) }
     var checkingMorningRitual by remember { mutableStateOf(false) }
 
-    // Root coordinates + live calendar day cell coordinates stored via onPlaced (0 scroll callbacks!)
-    var overlayRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val dayCellCoords = remember { mutableMapOf<LocalDate, LayoutCoordinates>() }
+    // Root coordinates + single calendar grid bounds resolver (0 per-cell callbacks & 0 map churn during scroll!)
+    val overlayRootCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val calendarCellBoundsResolverRef = remember { arrayOfNulls<(LocalDate) -> Rect?>(1) }
+    val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val sleepListState = androidx.compose.foundation.lazy.rememberLazyListState()
     fun LayoutCoordinates?.liveBounds(): Rect? =
         this?.takeIf { it.isAttached }?.boundsInRoot()?.takeUnless { it.isEmpty }
+    fun resolveCalendarCellBounds(date: LocalDate): Rect? = calendarCellBoundsResolverRef[0]?.invoke(date)
 
-    // Trigger morning stamp check on BOTH cold start and returning from background on a new day
+    // Trigger morning stamp check & day sync only when needed (avoid full-tree recomposition on every resume)
     val rootLifecycleOwner = LocalLifecycleOwner.current
+    val lastResumedDateRef = remember { arrayOfNulls<LocalDate>(1) }
     DisposableEffect(rootLifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                resumeTick++
-                morningCheckTick++
+                val today = LocalDate.now()
+                if (lastResumedDateRef[0] != today) {
+                    lastResumedDateRef[0] = today
+                    resumeTick++
+                }
+                if (!DailyStampPrefs.hasAutoRitualShownForToday(rootContext, today)) {
+                    morningCheckTick++
+                }
             }
         }
         rootLifecycleOwner.lifecycle.addObserver(observer)
@@ -146,6 +196,23 @@ fun ItvMainScreen(
             if (!DailyStampPrefs.hasAutoRitualShownForToday(rootContext, LocalDate.now())) {
                 morningCheckTick++
             }
+        }
+    }
+
+    // Load mailbox letters off the main thread on first start
+    LaunchedEffect(Unit) {
+        runCatching { WeeklyMailboxStore.loadIfNeeded(rootContext) }
+    }
+
+    // Delayed low-priority background backfill of recent 24-hour usage distributions + Monday weekly letter check (0 UI impact)
+    LaunchedEffect(resumeTick) {
+        if (resumeTick == 0) return@LaunchedEffect
+        delay(1800L)
+        runCatching {
+            MonthlyUsageArchiveStore.backfillRecentHourlyIfNeeded(rootContext)
+        }
+        runCatching {
+            WeeklyMailboxStore.ensureMondayLettersDelivered(rootContext)
         }
     }
 
@@ -172,7 +239,18 @@ fun ItvMainScreen(
             withContext(Dispatchers.IO) {
                 val todayRep = runCatching { rootContext.queryUsageReport(1, today) }.getOrNull()
                 val periodRep = runCatching { rootContext.queryUsageReport(7) }.getOrNull()
-                val nightRep = runCatching { queryNightReport(rootContext, 45) }.getOrNull()
+                val nightRep = runCatching {
+                    queryNightReport(rootContext, 45, finalizeActiveWake = true)
+                }.getOrNull()
+                // 기상 직후 6시간 이상 수면이 감지되면 취침 시간대 상태도 즉시 초기화
+                val todayWakeSeg = nightRep?.segments
+                    ?.firstOrNull { it.wakeDate == today && it.end != null }
+                    ?: nightRep?.candidates?.firstOrNull { it.wakeDate == today && it.end != null }
+                if (todayWakeSeg != null && todayWakeSeg.end != null) {
+                    com.example.itv.infrastructure.observation.LightAndBrightnessTracker
+                        .getInstance(rootContext)
+                        .onWakeUpFromSleep(todayWakeSeg.start, todayWakeSeg.end, source = "MORNING_CHECK")
+                }
                 runCatching {
                     MonthlyUsageArchiveStore.syncDailySnapshot(
                         context = rootContext,
@@ -195,6 +273,7 @@ fun ItvMainScreen(
             assessment.tier != DailyHealthTier.NO_DATA &&
             assessment.tier != DailyHealthTier.IN_PROGRESS
         ) {
+            CalendarHealthLoader.clearCache()
             // Focus yesterday on the Home calendar so the cell zooms out straight from yesterday's slot
             settingsOpen = false
             showAccountSettings = false
@@ -209,8 +288,8 @@ fun ItvMainScreen(
             var cellBounds: Rect? = null
             var waitedMs = 0
             while (waitedMs < 4500) {
-                val candidate = dayCellCoords[yesterday].liveBounds()
-                val root = overlayRootCoords.liveBounds()
+                val candidate = resolveCalendarCellBounds(yesterday)
+                val root = overlayRootCoordsRef[0].liveBounds()
                 if (candidate != null &&
                     (root == null || (candidate.bottom > root.top && candidate.top < root.bottom))
                 ) {
@@ -226,7 +305,7 @@ fun ItvMainScreen(
 
             if (activeStampRitual == null && !DailyStampPrefs.hasAutoRitualShownForToday(rootContext, today)) {
                 DailyStampPrefs.markAutoRitualShownForToday(rootContext, today)
-                val latestBounds = dayCellCoords[yesterday].liveBounds() ?: cellBounds
+                val latestBounds = resolveCalendarCellBounds(yesterday) ?: cellBounds
                 activeStampRitual = StampRitualRequest(
                     date = yesterday,
                     tier = assessment.tier,
@@ -244,60 +323,76 @@ fun ItvMainScreen(
         }
     }
 
+    // 스크롤 중이거나 드로어·설정·도장 의식 오버레이 표시 중에는 계절 파티클을 0fps로 정지해 CPU/GPU 부하 차단
+    val seasonalAnimController = remember { SeasonalAnimationController() }
+    val seasonMode = UserThemeStore.rememberSeasonMode()
+    val hasActiveSeasonalMotion = remember(seasonMode) {
+        UserThemeStore.resolveActiveSeason(seasonMode) != com.example.itv.infrastructure.theme.SeasonThemeMode.OFF
+    }
+    val shouldPauseSeasonal = settingsOpen || mailboxOpen || showAccountSettings || showCoachingSettings || showSupportCenter || showAdminSupportCenter || activeStampRitual != null
+    LaunchedEffect(shouldPauseSeasonal) {
+        seasonalAnimController.overlayPaused = shouldPauseSeasonal
+    }
+    // 홈/취침 탭 스크롤 시 단일 공유 시계를 즉시 일시정지 (Compose 재구성 0회)
+    LaunchedEffect(homeListState, sleepListState, seasonalAnimController, hasActiveSeasonalMotion) {
+        if (!hasActiveSeasonalMotion) {
+            seasonalAnimController.scrollPaused = false
+            return@LaunchedEffect
+        }
+        snapshotFlow { homeListState.isScrollInProgress || sleepListState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling -> seasonalAnimController.scrollPaused = scrolling }
+    }
+    SeasonalClockDriver(
+        controller = seasonalAnimController,
+        active = hasActiveSeasonalMotion,
+        frameIntervalMs = 66L
+    )
+
     // Outer MainActivity Scaffold already handles system bar insets.
-    Box(
-        modifier
+    CompositionLocalProvider(LocalSeasonalAnimationController provides seasonalAnimController) {
+    ItvSeasonalBackground(
+        modifier = modifier
             .fillMaxSize()
-            .onPlaced { overlayRootCoords = it }
+            .onPlaced { overlayRootCoordsRef[0] = it },
+        seasonMode = seasonMode
     ) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             if (activeTab == "home") {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val isDark = LocalDarkTheme.current
                     val context = LocalContext.current
-                    Surface(
-                        onClick = { UserThemeStore.toggleDarkMode(context) },
-                        modifier = Modifier.size(64.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        color = ItvMint,
-                        contentColor = if (isDark) Color(0xFFFFD54F) else ItvGreen,
-                        border = BorderStroke(1.dp, ItvLine)
-                    ) {
-                        Column(
-                            Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                if (isDark) "☀️" else "🌙",
-                                style = MaterialTheme.typography.headlineSmall
-                            )
-                            Text(
-                                if (isDark) "라이트" else "다크",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFFFFD54F) else ItvGreen
-                            )
-                        }
-                    }
+                    HomeMailboxTopBarButton(
+                        onClick = { mailboxOpen = true }
+                    )
 
-                    // 홈 화면 중앙: 실시간 플로팅 HUD 키기 버튼 (야간모드 및 설정 버튼과 동일한 64dp 크기)
+                    // 홈 화면 중앙: 실시간 플로팅 HUD 버튼 (접근성 + 다른 앱 위에 표시 둘 다 켜져야 활성화)
+                    var hasHudPermissions by remember {
+                        mutableStateOf(
+                            com.example.itv.presentation.coaching.LongformDiagnosticHud.hasRequiredPermissions(context)
+                        )
+                    }
                     var isHudShowing by remember {
-                        mutableStateOf(com.example.itv.presentation.coaching.LongformDiagnosticHud.isShowing)
+                        mutableStateOf(
+                            com.example.itv.presentation.coaching.LongformDiagnosticHud.isShowing && hasHudPermissions
+                        )
                     }
                     val lifecycleOwner = LocalLifecycleOwner.current
                     DisposableEffect(lifecycleOwner) {
                         val observer = LifecycleEventObserver { _, event ->
                             if (event == Lifecycle.Event.ON_RESUME) {
+                                com.example.itv.presentation.coaching.LongformDiagnosticHud.hideIfPermissionsRevoked(context)
+                                hasHudPermissions = com.example.itv.presentation.coaching.LongformDiagnosticHud.hasRequiredPermissions(context)
                                 isHudShowing = com.example.itv.presentation.coaching.LongformDiagnosticHud.isShowing
                             }
                         }
@@ -305,57 +400,90 @@ fun ItvMainScreen(
                         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                     }
 
-                    Surface(
+                    val hudDisabledBg = if (isDark) Color(0xFF111613) else Color(0xFFD7D0C5)
+                    val hudDisabledContent = if (isDark) Color(0xFF54635A) else Color(0xFF7A6F62)
+                    val hudDisabledBorder = if (isDark) Color(0xFF222D26) else Color(0xFFA99E8E)
+
+                    ItvTactileButton(
                         onClick = {
+                            if (!hasHudPermissions) return@ItvTactileButton
                             if (isHudShowing) {
                                 com.example.itv.presentation.coaching.LongformDiagnosticHud.hide()
                                 isHudShowing = false
                             } else {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
-                                    Toast.makeText(context, "다른 앱 위에 표시 권한을 허용해주세요.", Toast.LENGTH_SHORT).show()
-                                    val intent = Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${context.packageName}")
-                                    )
-                                    context.startActivity(intent)
+                                val success = com.example.itv.presentation.coaching.LongformDiagnosticHud.show(context)
+                                if (success) {
+                                    isHudShowing = true
+                                    Toast.makeText(context, "실시간 플로팅 HUD가 활성화되었습니다.", Toast.LENGTH_SHORT).show()
                                 } else {
-                                    val success = com.example.itv.presentation.coaching.LongformDiagnosticHud.show(context)
-                                    if (success) {
-                                        isHudShowing = true
-                                        Toast.makeText(context, "실시간 플로팅 HUD가 활성화되었습니다.", Toast.LENGTH_SHORT).show()
-                                    }
+                                    hasHudPermissions = com.example.itv.presentation.coaching.LongformDiagnosticHud.hasRequiredPermissions(context)
                                 }
                             }
                         },
-                        modifier = Modifier.size(64.dp),
+                        enabled = hasHudPermissions,
+                        modifier = Modifier.size(68.dp),
                         shape = RoundedCornerShape(18.dp),
-                        color = if (isHudShowing) ItvGreen.copy(alpha = 0.15f) else ItvMint,
-                        contentColor = if (isHudShowing) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                        border = BorderStroke(if (isHudShowing) 1.5.dp else 1.dp, if (isHudShowing) ItvGreen else ItvLine)
+                        containerColor = when {
+                            !hasHudPermissions -> hudDisabledBg
+                            isHudShowing -> MaterialTheme.colorScheme.primaryContainer
+                            else -> ItvCardSurface
+                        },
+                        contentColor = when {
+                            !hasHudPermissions -> hudDisabledContent
+                            isHudShowing -> ItvGreen
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        borderColor = when {
+                            !hasHudPermissions -> hudDisabledBorder
+                            isHudShowing -> ItvGreen
+                            else -> ItvInkBorder
+                        },
+                        shadowColor = when {
+                            !hasHudPermissions -> Color.Transparent
+                            isHudShowing -> ItvGreen
+                            else -> ItvInkShadow
+                        },
+                        borderWidth = if (!hasHudPermissions) 1.4.dp else 1.8.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 3.5.dp
                     ) {
                         Column(
-                            Modifier.fillMaxSize(),
+                            Modifier
+                                .fillMaxSize()
+                                .alpha(if (hasHudPermissions) 1f else 0.42f),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
                             PuppyFaceMascot(Modifier.size(28.dp))
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                if (isHudShowing) "HUD ON" else "HUD",
+                                when {
+                                    !hasHudPermissions -> "HUD"
+                                    isHudShowing -> "HUD ON"
+                                    else -> "HUD"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isHudShowing) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    !hasHudPermissions -> hudDisabledContent
+                                    isHudShowing -> ItvGreen
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                     }
 
-                    Surface(
+                    ItvTactileButton(
                         onClick = { settingsOpen = true },
-                        modifier = Modifier.size(64.dp),
+                        modifier = Modifier.size(68.dp),
                         shape = RoundedCornerShape(18.dp),
-                        color = ItvMint,
+                        containerColor = ItvCardSurface,
                         contentColor = ItvGreen,
-                        border = BorderStroke(1.dp, ItvLine)
+                        borderColor = ItvInkBorder,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.8.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 3.5.dp
                     ) {
                         Column(
                             Modifier.fillMaxSize(),
@@ -372,40 +500,69 @@ fun ItvMainScreen(
             }
         },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            val isDark = LocalDarkTheme.current
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                ItvTactileCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    containerColor = if (isDark) Color(0xFF151E19) else Color.White,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 2.dp,
+                    shadowOffsetX = 2.dp,
+                    shadowOffsetY = 4.dp
                 ) {
-                    tabs.forEach { tab ->
-                        val selected = activeTab == tab.id
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(if (selected) 1.5.dp else 1.dp,
-                                if (selected) ItvGreen else ItvLine)
-                        ) {
-                            Column(
-                                Modifier.fillMaxWidth().clickable(role = Role.Tab) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        tabs.forEach { tab ->
+                            val selected = activeTab == tab.id
+                            ItvTactileButton(
+                                onClick = {
                                     showCoaching = false
                                     onSelectTab(tab.id)
-                                }.padding(horizontal = 2.dp, vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                },
+                                modifier = Modifier.weight(1f),
+                                role = Role.Tab,
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                borderColor = if (selected) ItvInkBorder else Color.Transparent,
+                                shadowColor = if (selected) ItvInkShadow else Color.Transparent,
+                                borderWidth = if (selected) 1.6.dp else 0.dp,
+                                shadowOffsetX = if (selected) 1.dp else 0.dp,
+                                shadowOffsetY = if (selected) 2.5.dp else 0.dp
                             ) {
-                                when (tab.id) {
-                                    "records" -> SleepTabIcon(if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
-                                    "character" -> PuppyFaceMascot(Modifier.size(28.dp))
-                                    else -> Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                                        Text(tab.mark, style = MaterialTheme.typography.titleLarge,
-                                            color = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 2.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    when (tab.id) {
+                                        "records" -> SleepTabIcon(if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        "character" -> PuppyFaceMascot(Modifier.size(28.dp))
+                                        else -> Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                                            Text(tab.mark, style = MaterialTheme.typography.titleLarge,
+                                                color = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
+                                    Text(tab.label, style = MaterialTheme.typography.labelMedium,
+                                        textAlign = TextAlign.Center, maxLines = 1,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(tab.label, style = MaterialTheme.typography.labelMedium,
-                                    textAlign = TextAlign.Center, maxLines = 1,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -413,29 +570,41 @@ fun ItvMainScreen(
             }
         }
     ) { padding ->
-        // Each tab owns its scroll position; bottom navigation never scrolls away.
-        when (activeTab) {
-            "home" -> Box(Modifier.fillMaxSize().padding(padding)) {
-                HomeScreen(
+        // Lazy keep-alive tab host:
+        // - Cold start only composes "home" (zero startup/memory overhead).
+        // - Once a tab is visited, its remembered data stays warm across switches (no 150-800ms reload stutter).
+        // - Inactive tabs are neither measured nor placed (0 GPU draw, 0 touch interception, 0 semantics cost).
+        val visitedTabs = remember { LinkedHashSet<String>().apply { add("home") } }
+        visitedTabs.add(activeTab)
+        KeepAliveTabHost(
+            activeKey = activeTab,
+            orderedKeys = visitedTabs.toList(),
+            modifier = Modifier.fillMaxSize().padding(padding)
+        ) { tabKey ->
+            when (tabKey) {
+                "home" -> HomeScreen(
                     initialSelectedDate = calendarFocusDate,
                     focusRequestVersion = calendarFocusVersion,
                     stampRefreshVersion = stampRefreshVersion,
                     calendarReloadVersion = calendarReloadVersion,
                     daySyncTick = resumeTick,
                     activeRitualDate = activeStampRitual?.date,
-                    onDayCellPlaced = { date, coords -> dayCellCoords[date] = coords },
-                    onDayCellDisposed = { date -> dayCellCoords.remove(date) },
+                    listState = homeListState,
+                    onCalendarCellBoundsResolverChanged = { resolver ->
+                        calendarCellBoundsResolverRef[0] = resolver
+                    },
                     onLaunchStampRitual = { ritual ->
-                        val resolvedBounds = ritual.sourceCellBounds ?: dayCellCoords[ritual.date].liveBounds()
+                        val resolvedBounds = ritual.sourceCellBounds ?: resolveCalendarCellBounds(ritual.date)
                         activeStampRitual = ritual.copy(sourceCellBounds = resolvedBounds)
                     }
                 )
-            }
-            "records" -> Box(Modifier.fillMaxSize().padding(padding)) {
-                SleepTabScreen(onSleepDataChanged = { calendarReloadVersion++ })
-            }
-            "character" -> Box(Modifier.fillMaxSize().padding(padding)) {
-                CharacterScreen(
+                "records" -> SleepTabScreen(
+                    isActive = activeTab == "records",
+                    listState = sleepListState,
+                    onSleepDataChanged = { calendarReloadVersion++ }
+                )
+                "character" -> CharacterScreen(
+                    isActive = activeTab == "character",
                     calendarReloadVersion = calendarReloadVersion,
                     stampRefreshVersion = stampRefreshVersion,
                     daySyncTick = resumeTick
@@ -443,17 +612,54 @@ fun ItvMainScreen(
             }
         }
     }
+    // Piece 3: Subtle touch-passthrough foreground snow / petals / autumn leaves / summer sun glints
+    ItvSeasonalForegroundOverlay(
+        modifier = Modifier.fillMaxSize(),
+        seasonMode = seasonMode
+    )
     HomeSettingsDrawer(
         open = settingsOpen,
         onClose = { settingsOpen = false },
         onOpenGoals = onOpenGoals,
         onOpenAccountSettings = { showAccountSettings = true },
-        onOpenCoachingSettings = { showCoachingSettings = true }
+        onOpenCoachingSettings = { showCoachingSettings = true },
+        onOpenSupportCenter = {
+            supportInitialTab = SupportTab.FAQ
+            supportInitialFaqCategory = FaqCategory.ALL
+            showSupportCenter = true
+        },
+        onOpenAdminSupportCenter = { showAdminSupportCenter = true }
     )
+
+    if (mailboxOpen) {
+        WeeklyMailboxDialogHost(
+            onOpenSupportCenter = { tab ->
+                mailboxOpen = false
+                supportInitialTab = tab
+                supportInitialFaqCategory = FaqCategory.ALL
+                showSupportCenter = true
+            },
+            onDismiss = { mailboxOpen = false }
+        )
+    }
 
     if (showCoachingSettings) {
         CoachingSettingsScreen(
             onNavigateBack = { showCoachingSettings = false }
+        )
+    }
+
+    if (showSupportCenter) {
+        SupportCenterScreen(
+            onNavigateBack = { showSupportCenter = false },
+            initialTab = supportInitialTab,
+            initialFaqCategory = supportInitialFaqCategory
+        )
+    }
+
+    if (showAdminSupportCenter) {
+        AdminSupportCenterScreen(
+            onNavigateBack = { showAdminSupportCenter = false }
         )
     }
 
@@ -501,10 +707,17 @@ fun ItvMainScreen(
 
     // Full-screen cinematic stamp ritual overlay (above Scaffold & bottom navigation bar)
     activeStampRitual?.let { ritual ->
+        BackHandler {
+            if (!ritual.isTestPreview) {
+                DailyStampPrefs.markDateStamped(rootContext, ritual.date)
+                stampRefreshVersion++
+            }
+            activeStampRitual = null
+        }
         DailyStampRitualOverlay(
             request = ritual,
-            overlayRootBounds = overlayRootCoords.liveBounds(),
-            resolveCellBounds = { date -> dayCellCoords[date].liveBounds() },
+            overlayRootBounds = overlayRootCoordsRef[0].liveBounds(),
+            resolveCellBounds = { date -> resolveCalendarCellBounds(date) },
             onStampCommitted = {
                 if (!ritual.isTestPreview) {
                     DailyStampPrefs.markDateStamped(rootContext, ritual.date)
@@ -521,11 +734,20 @@ fun ItvMainScreen(
         )
     }
     }
+    }
 }
 
 @Composable
-private fun SleepTabScreen(onSleepDataChanged: () -> Unit) {
-    SleepEstimationTabContent(onSleepDataChanged = onSleepDataChanged)
+private fun SleepTabScreen(
+    isActive: Boolean,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onSleepDataChanged: () -> Unit
+) {
+    SleepEstimationTabContent(
+        isTabActive = isActive,
+        listState = listState,
+        onSleepDataChanged = onSleepDataChanged
+    )
 }
 
 internal fun DailyHealthTier?.toPuppyMoodOrNull(): PuppyMood? = when (this) {
@@ -546,7 +768,39 @@ internal fun PuppyMood.toHealthTier(): DailyHealthTier = when (this) {
 }
 
 @Composable
+private fun KeepAliveTabHost(
+    activeKey: String,
+    orderedKeys: List<String>,
+    modifier: Modifier = Modifier,
+    content: @Composable (String) -> Unit
+) {
+    val activeIndex = orderedKeys.indexOf(activeKey)
+    Layout(
+        modifier = modifier,
+        content = {
+            orderedKeys.forEach { tabKey ->
+                key(tabKey) {
+                    Box(Modifier.fillMaxSize()) {
+                        content(tabKey)
+                    }
+                }
+            }
+        }
+    ) { measurables, constraints ->
+        val activePlaceable = if (activeIndex in measurables.indices) {
+            measurables[activeIndex].measure(constraints)
+        } else {
+            null
+        }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            activePlaceable?.place(0, 0)
+        }
+    }
+}
+
+@Composable
 private fun CharacterScreen(
+    isActive: Boolean,
     calendarReloadVersion: Int,
     stampRefreshVersion: Int,
     daySyncTick: Int
@@ -582,7 +836,7 @@ private fun CharacterScreen(
             viewMonth = yesterdayMonth,
             today = today,
             stampedDates = stampedDates
-        )
+        )?.takeUnless { it.assessments[yesterday]?.tier == DailyHealthTier.IN_PROGRESS }
         val resolvedTier = cached?.assessments?.get(yesterday)?.tier ?: runCatching {
             withContext(Dispatchers.IO) {
                 val todayRep = if (yesterdayMonth == YearMonth.from(today)) {
@@ -590,7 +844,7 @@ private fun CharacterScreen(
                 } else {
                     null
                 }
-                val nightRep = runCatching { queryNightReport(context, 45) }.getOrNull()
+                val nightRep = runCatching { queryNightReport(context, 45, finalizeActiveWake = true) }.getOrNull()
                 CalendarHealthLoader.loadMonth(
                     context = context,
                     viewMonth = yesterdayMonth,
@@ -639,6 +893,11 @@ private fun CharacterScreen(
                 val midSlotTop = (safeTop + safeHeight * 0.22f - slotSize / 2f).coerceAtLeast(safeTop)
                 val botSlotTop = (safeTop + safeHeight * 0.72f - slotSize / 2f).coerceAtLeast(midSlotTop + slotSize + 10.dp)
 
+                // Piece 4: Full illustrated seasonal trees & cozy ground hill behind the puppy
+                if (isActive) {
+                    ItvCharacterSeasonalStageBackdrop(modifier = Modifier.fillMaxSize())
+                }
+
                 // 중앙 안전 무대: 5가지 표정/자세와 4초 모션이 코디 슬롯 영역 밖으로 겹치지 않도록 배치
                 Box(
                     modifier = Modifier
@@ -652,6 +911,7 @@ private fun CharacterScreen(
                         mood = activeMood,
                         replayKey = moodReplayKey,
                         showGroundShadow = true,
+                        animateMood = isActive,
                         modifier = Modifier
                             .fillMaxSize()
                             .clickable(
@@ -749,10 +1009,15 @@ private fun CharacterScreen(
             Spacer(Modifier.height(8.dp))
 
             // 캐릭터 레벨 및 경험치 게이지
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = ItvMint,
-                border = BorderStroke(1.dp, ItvLine),
+            val isDarkExp = LocalDarkTheme.current
+            ItvTactileCard(
+                shape = RoundedCornerShape(18.dp),
+                containerColor = ItvCardSurface,
+                borderColor = ItvInkBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 1.8.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
@@ -803,7 +1068,7 @@ private fun CharacterScreen(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
                             color = ItvGreen,
-                            trackColor = Color.White.copy(alpha = 0.85f)
+                            trackColor = if (isDarkExp) Color(0xFF111814) else Color(0xFFE5DED2)
                         )
                     }
                 }
@@ -815,9 +1080,9 @@ private fun CharacterScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(245.dp),
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, ItvLine),
+            border = BorderStroke(2.dp, ItvInkBorder),
             shadowElevation = 6.dp
         ) {
             Column(
@@ -984,8 +1249,8 @@ private fun CharacterScreen(
                                 modifier = Modifier
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .border(1.dp, ItvLine.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+                                    .background(ItvInsetSurface)
+                                    .border(1.dp, ItvLine.copy(alpha = 0.65f), RoundedCornerShape(12.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -1022,23 +1287,28 @@ private fun PuppyMoodSelectorBar(
             val accent = stampInkColor(tier)
             val isSelected = mood == selectedMood
             val isYesterday = mood == yesterdayMood
-            val bgColor = when {
-                isSelected -> accent.copy(alpha = if (isDark) 0.24f else 0.14f)
-                else -> MaterialTheme.colorScheme.surface
+            val surfaceBase = ItvCardSurface
+            val bgColor = if (isSelected) {
+                accent.copy(alpha = if (isDark) 0.24f else 0.14f).compositeOver(surfaceBase)
+            } else {
+                surfaceBase
             }
             val borderColor = when {
                 isSelected -> accent
-                isYesterday -> accent.copy(alpha = 0.55f)
-                else -> ItvLine
+                isYesterday -> accent
+                else -> ItvInkBorder
             }
 
-            Surface(
+            ItvTactileButton(
                 onClick = { onSelectMood(mood) },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
-                color = bgColor,
-                border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
-                shadowElevation = if (isSelected) 2.dp else 0.dp
+                containerColor = bgColor,
+                borderColor = borderColor,
+                shadowColor = if (isSelected) accent else ItvInkShadow,
+                borderWidth = if (isSelected) 1.8.dp else 1.3.dp,
+                shadowOffsetX = 1.dp,
+                shadowOffsetY = if (isSelected) 3.dp else 2.dp
             ) {
                 Box(
                     modifier = Modifier
@@ -1096,16 +1366,16 @@ private fun EquipSlotCard(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    Surface(
+    ItvTactileButton(
         onClick = onClick,
-        modifier = Modifier.size(54.dp, 54.dp),
+        modifier = Modifier.size(56.dp, 56.dp),
         shape = RoundedCornerShape(14.dp),
-        color = if (isSelected) ItvMint else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            if (isSelected) 2.dp else 1.2.dp,
-            if (isSelected) ItvGreen else (if (equippedItem != null) ItvGreen.copy(alpha = 0.6f) else ItvLine)
-        ),
-        shadowElevation = if (isSelected) 3.dp else 1.dp
+        containerColor = if (isSelected) ItvMint else MaterialTheme.colorScheme.surface,
+        borderColor = if (isSelected) ItvGreen else ItvInkBorder,
+        shadowColor = if (isSelected) ItvGreen else ItvInkShadow,
+        borderWidth = if (isSelected) 2.dp else 1.5.dp,
+        shadowOffsetX = 1.dp,
+        shadowOffsetY = 2.5.dp
     ) {
         Box(
             modifier = Modifier.fillMaxSize().padding(4.dp),
@@ -1134,55 +1404,58 @@ private fun EquipSlotCard(
 
 @Composable
 private fun SleepTabIcon(color: Color) {
-    Canvas(Modifier.size(28.dp)) {
-        val w = size.width
-        val h = size.height
-        val stroke = 1.7.dp.toPx()
-
-        // Clean vector crescent moon
-        val moonPath = androidx.compose.ui.graphics.Path().apply {
-            moveTo(w * 0.56f, h * 0.16f)
-            cubicTo(
-                w * 0.25f, h * 0.18f,
-                w * 0.14f, h * 0.52f,
-                w * 0.34f, h * 0.74f
-            )
-            cubicTo(
-                w * 0.52f, h * 0.90f,
-                w * 0.80f, h * 0.82f,
-                w * 0.84f, h * 0.62f
-            )
-            cubicTo(
-                w * 0.64f, h * 0.68f,
-                w * 0.44f, h * 0.54f,
-                w * 0.46f, h * 0.34f
-            )
-            cubicTo(
-                w * 0.47f, h * 0.26f,
-                w * 0.51f, h * 0.20f,
-                w * 0.56f, h * 0.16f
-            )
-            close()
-        }
-        drawPath(
-            path = moonPath,
-            color = color,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = stroke,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                join = androidx.compose.ui.graphics.StrokeJoin.Round
-            )
-        )
-
-        // Two subtle stars inside the crescent opening
-        val s1x = w * 0.74f
-        val s1y = h * 0.26f
-        val s1r = w * 0.08f
-        drawLine(color, Offset(s1x - s1r, s1y), Offset(s1x + s1r, s1y), stroke * 0.85f)
-        drawLine(color, Offset(s1x, s1y - s1r), Offset(s1x, s1y + s1r), stroke * 0.85f)
-
-        drawCircle(color, radius = stroke * 0.65f, center = Offset(w * 0.66f, h * 0.43f))
-    }
+    Spacer(
+        modifier = Modifier
+            .size(28.dp)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val strokeWidth = 1.7.dp.toPx()
+                val moonPath = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.56f, h * 0.16f)
+                    cubicTo(
+                        w * 0.25f, h * 0.18f,
+                        w * 0.14f, h * 0.52f,
+                        w * 0.34f, h * 0.74f
+                    )
+                    cubicTo(
+                        w * 0.52f, h * 0.90f,
+                        w * 0.80f, h * 0.82f,
+                        w * 0.84f, h * 0.62f
+                    )
+                    cubicTo(
+                        w * 0.64f, h * 0.68f,
+                        w * 0.44f, h * 0.54f,
+                        w * 0.46f, h * 0.34f
+                    )
+                    cubicTo(
+                        w * 0.47f, h * 0.26f,
+                        w * 0.51f, h * 0.20f,
+                        w * 0.56f, h * 0.16f
+                    )
+                    close()
+                }
+                val strokeStyle = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = strokeWidth,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round
+                )
+                val s1x = w * 0.74f
+                val s1y = h * 0.26f
+                val s1r = w * 0.08f
+                val star1HStart = Offset(s1x - s1r, s1y)
+                val star1HEnd = Offset(s1x + s1r, s1y)
+                val star1VStart = Offset(s1x, s1y - s1r)
+                val star1VEnd = Offset(s1x, s1y + s1r)
+                val star2Center = Offset(w * 0.66f, h * 0.43f)
+                onDrawBehind {
+                    drawPath(path = moonPath, color = color, style = strokeStyle)
+                    drawLine(color, star1HStart, star1HEnd, strokeWidth * 0.85f)
+                    drawLine(color, star1VStart, star1VEnd, strokeWidth * 0.85f)
+                    drawCircle(color, radius = strokeWidth * 0.65f, center = star2Center)
+                }
+            }
+    )
 }
 
 
@@ -1192,33 +1465,51 @@ private fun HomeSettingsDrawer(
     onClose: () -> Unit,
     onOpenGoals: () -> Unit,
     onOpenAccountSettings: () -> Unit,
-    onOpenCoachingSettings: () -> Unit
+    onOpenCoachingSettings: () -> Unit,
+    onOpenSupportCenter: () -> Unit,
+    onOpenAdminSupportCenter: () -> Unit
 ) {
+    // Unmount the drawer & BoxWithConstraints completely once closed (zero idle subcomposition cost)
+    val visibleState = remember { MutableTransitionState(open) }
+    visibleState.targetState = open
+    if (!visibleState.currentState && !visibleState.targetState) return
+
     val context = LocalContext.current
     val development = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    AnimatedVisibility(visible = open, enter = fadeIn(tween(240)), exit = fadeOut(tween(240))) {
+    val appVersion = remember(context) { SupportInquiryStore.resolveAppVersionName(context) }
+    val supportInquiries by SupportInquiryStore.inquiries.collectAsState()
+    val unreadReplyCount = remember(supportInquiries) { supportInquiries.count { it.hasUnreadReply } }
+    val isSupportAdmin by SupportInquiryStore.isAdmin.collectAsState()
+
+    LaunchedEffect(open) {
+        if (open) {
+            SupportInquiryStore.refreshAdminFlag()
+        }
+    }
+
+    AnimatedVisibility(visibleState = visibleState, enter = fadeIn(tween(240)), exit = fadeOut(tween(240))) {
         Surface(Modifier.fillMaxSize().clickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose
         ), color = Color.Black.copy(alpha = 0.18f)) {}
     }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
         val panelWidth = minOf(maxWidth * 0.84f, 340.dp)
-        AnimatedVisibility(visible = open,
+        AnimatedVisibility(visibleState = visibleState,
             enter = slideInHorizontally(tween(280)) { it },
             exit = slideOutHorizontally(tween(240)) { it }) {
             Surface(Modifier.width(panelWidth).fillMaxHeight(),
                 shape = RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp),
-                color = ItvMint, border = BorderStroke(1.dp, ItvLine), shadowElevation = 4.dp) {
+                color = MaterialTheme.colorScheme.background, border = BorderStroke(2.dp, ItvInkBorder), shadowElevation = 8.dp) {
                 Column(Modifier.fillMaxSize().clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null
                 ) {}.verticalScroll(rememberScrollState()).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("설정", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold, color = ItvGreen)
-                        TextButton(onClick = onClose) { Text("닫기", color = ItvGreen) }
+                        TextButton(onClick = onClose) { Text("닫기", color = ItvGreen, fontWeight = FontWeight.Bold) }
                     }
-                    HorizontalDivider(color = ItvLine)
+                    HorizontalDivider(thickness = 1.5.dp, color = ItvInkBorder.copy(alpha = 0.35f))
                     DrawerSettingItem("계정 관리", "로그인 상태 확인, 소셜 연동, 계정 삭제") {
                         onClose()
                         onOpenAccountSettings()
@@ -1233,6 +1524,14 @@ private fun HomeSettingsDrawer(
                         if (isDarkThemeActive) "현재 어두운 화면 사용 중 · 탭하여 라이트 모드로 전환" else "현재 밝은 화면 사용 중 · 탭하여 다크 모드로 전환"
                     ) {
                         UserThemeStore.toggleDarkMode(context)
+                    }
+                    val currentSeasonMode = UserThemeStore.rememberSeasonMode()
+                    val resolvedSeason = UserThemeStore.resolveActiveSeason(currentSeasonMode)
+                    DrawerSettingItem(
+                        "계절 배경: ${currentSeasonMode.label} (${resolvedSeason.emoji})",
+                        "현재 ${resolvedSeason.label} 분위기 적용 중 · 탭하여 계절 전환"
+                    ) {
+                        UserThemeStore.cycleSeasonMode(context)
                     }
                     if (com.example.itv.infrastructure.jev.JevFeature.available()) DrawerSettingItem("Jev 공동 테스트", "임계값·수동 요청·판단 기록·평가") {
                         onClose()
@@ -1253,6 +1552,65 @@ private fun HomeSettingsDrawer(
                         onClose()
                         context.startActivity(Intent(context, PermissionSettingsActivity::class.java).putExtra("initial_page", 1).putExtra("permissions_only", true))
                     }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 4.dp),
+                        thickness = 1.2.dp,
+                        color = ItvInkBorder.copy(alpha = 0.28f)
+                    )
+                    Text(
+                        text = "지원 및 안내",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    DrawerSettingItem(
+                        title = "고객센터",
+                        detail = "자주 묻는 질문(FAQ) · 1:1 문의 · 내 문의 내역",
+                        badgeText = if (unreadReplyCount > 0) "답변 $unreadReplyCount" else null
+                    ) {
+                        onClose()
+                        onOpenSupportCenter()
+                    }
+                    if (isSupportAdmin) {
+                        DrawerSettingItem(
+                            title = "관리자 고객센터",
+                            detail = "접수된 1:1 문의 조회 및 답변 관리",
+                            badgeText = "ADMIN"
+                        ) {
+                            onClose()
+                            onOpenAdminSupportCenter()
+                        }
+                    }
+                    if (development && !isSupportAdmin) {
+                        val currentUid = SupportFirestoreRepository.currentFirebaseUid()
+                        if (!currentUid.isNullOrBlank()) {
+                            TextButton(
+                                onClick = {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Firebase UID", currentUid))
+                                    Toast.makeText(context, "관리자 등록용 UID 복사됨: ${currentUid.take(12)}…", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "DEV · 관리자 등록용 UID 복사 (${currentUid.take(8)}…)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "ITV v$appVersion",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 6.dp),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
@@ -1260,17 +1618,148 @@ private fun HomeSettingsDrawer(
 }
 
 @Composable
-private fun DrawerSettingItem(title: String, detail: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(),
+private fun DrawerSettingItem(
+    title: String,
+    detail: String,
+    badgeText: String? = null,
+    onClick: () -> Unit
+) {
+    ItvTactileButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-        border = BorderStroke(1.dp, ItvLine)) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        containerColor = ItvCardSurface,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
+    ) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ItvGreen)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ItvGreen)
+                    if (badgeText != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (badgeText == "ADMIN") ItvGreen else Color(0xFFC8433A)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("›", style = MaterialTheme.typography.titleLarge, color = ItvGreen)
+            Text("›", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ItvGreen)
         }
     }
 }
+
+@Composable
+private fun MailboxNavigationEffect(
+    onOpenMailbox: () -> Unit,
+) {
+    val latestOnOpen by rememberUpdatedState(onOpenMailbox)
+    val openMailboxNonce by MailboxNavigationBus.openMailboxNonce.collectAsState()
+    var lastConsumedMailboxNonce by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(openMailboxNonce) {
+        if (openMailboxNonce > lastConsumedMailboxNonce) {
+            lastConsumedMailboxNonce = openMailboxNonce
+            latestOnOpen()
+        }
+    }
+}
+
+@Composable
+private fun HomeMailboxTopBarButton(
+    onClick: () -> Unit,
+) {
+    val isDark = LocalDarkTheme.current
+    val letters by WeeklyMailboxStore.letters.collectAsState()
+    val unreadCount = remember(letters) { letters.count { !it.isRead } }
+
+    Box(modifier = Modifier.size(68.dp)) {
+        ItvTactileButton(
+            onClick = onClick,
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(18.dp),
+            containerColor = ItvCardSurface,
+            contentColor = ItvGreen,
+            borderColor = if (unreadCount > 0) Color(0xFFC8433A) else ItvInkBorder,
+            shadowColor = ItvInkShadow,
+            borderWidth = 1.8.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.5.dp,
+        ) {
+            Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                MailboxHeaderIcon(
+                    hasUnread = unreadCount > 0,
+                    modifier = Modifier.size(35.dp),
+                )
+                Text(
+                    "우편함",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (unreadCount > 0) {
+                        if (isDark) Color(0xFFFF8A80) else Color(0xFFB7362D)
+                    } else {
+                        ItvGreen
+                    },
+                )
+            }
+        }
+        if (unreadCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 4.dp, y = (-4).dp)
+                    .size(20.dp)
+                    .background(Color(0xFFC8433A), CircleShape)
+                    .border(1.5.dp, ItvInkBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (unreadCount > 9) "9+" else unreadCount.toString(),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklyMailboxDialogHost(
+    onOpenSupportCenter: (SupportTab) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val letters by WeeklyMailboxStore.letters.collectAsState()
+    WeeklyMailboxDialog(
+        letters = letters,
+        onMarkAsRead = { letterId ->
+            scope.launch {
+                WeeklyMailboxStore.markAsRead(context, letterId)
+            }
+        },
+        onOpenSupportCenter = onOpenSupportCenter,
+        onDismiss = onDismiss,
+    )
+}
+

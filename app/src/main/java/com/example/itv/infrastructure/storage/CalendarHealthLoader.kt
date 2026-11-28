@@ -5,6 +5,7 @@ import com.example.itv.composition.queryNightReport
 import com.example.itv.composition.queryUsageReport
 import com.example.itv.composition.sleepConfirmationService
 import com.example.itv.data.local.ItvDatabase
+import com.example.itv.domain.records.ArchivedSleepRecord
 import com.example.itv.domain.records.CalendarDayCyclePolicy
 import com.example.itv.domain.records.DailyHealthAssessment
 import com.example.itv.domain.records.DailyHealthContext
@@ -13,9 +14,12 @@ import com.example.itv.domain.records.DailyHealthTier
 import com.example.itv.domain.records.HourlyUsageBucket
 import com.example.itv.domain.records.NightReport
 import com.example.itv.domain.records.NightSegment
+import com.example.itv.domain.records.PreSleepWeightedWindows
 import com.example.itv.domain.records.Report
 import com.example.itv.domain.records.SleepSummaryPolicy
 import com.example.itv.domain.records.TimeWindowMs
+import com.example.itv.domain.records.WeightedPreSleepUsage
+import com.example.itv.infrastructure.coaching.UserCoachingSettingsStore
 import com.example.itv.infrastructure.records.AndroidRecordSource
 import com.example.itv.infrastructure.storage.shortform.ShortformPersonalStatsStore
 import com.example.itv.presentation.usage.DailyStampPrefs
@@ -104,6 +108,10 @@ internal object CalendarHealthLoader {
         if (entry.viewMonth != viewMonth || entry.today != today || entry.stampedDates != stampedDates) {
             return null
         }
+        val yesterday = today.minusDays(1)
+        if (entry.bundle.assessments[yesterday]?.tier == DailyHealthTier.IN_PROGRESS && ageMs > 5_000L) {
+            return null
+        }
         return entry.bundle
     }
 
@@ -138,7 +146,7 @@ internal object CalendarHealthLoader {
         val today = LocalDate.now(zone)
         val viewMonth = YearMonth.from(today)
         val todayRep = runCatching { appCtx.queryUsageReport(1, today) }.getOrNull()
-        val nightRep = runCatching { queryNightReport(appCtx, 45) }.getOrNull()
+        val nightRep = runCatching { queryNightReport(appCtx, 45, finalizeActiveWake = true) }.getOrNull()
         val stampedDates = DailyStampPrefs.getStampedDates(appCtx)
         val bundle = loadMonth(
             context = appCtx,
@@ -207,32 +215,69 @@ internal object CalendarHealthLoader {
         val monthDates = (1..daysInMonth).map { viewMonth.atDay(it) }
         val needsCrossMonthYesterday = viewMonth == YearMonth.from(today) && yesterday.month != viewMonth.month
         val datesNeedingSleep = if (needsCrossMonthYesterday) monthDates + yesterday else monthDates
-        val wakeDatesToRead = (datesNeedingSleep.map { it.plusDays(1) } + datesNeedingSleep)
-            .distinct()
-            .map { it.toString() }
-        val sleepConfirmations = runCatching {
-            sleepConfirmationService(appCtx).readDates(wakeDatesToRead)
-        }.getOrDefault(emptyMap())
-
         val boundaryMs = AccountDataBoundaryStore.getFreshStartEpochMs(appCtx)
         val boundaryDate = AccountDataBoundaryStore.getFreshStartDate(appCtx, zone)
         val boundedNightReport = AccountDataBoundaryStore.filterNightReport(existingNightReport, boundaryMs)
         val candidates = boundedNightReport?.candidates.orEmpty()
         val segments = boundedNightReport?.segments.orEmpty()
 
-        // 4. Personal baselines (bedtime, phone daily, shortform daily, SPM)
-        val estimatedWindow = SleepSummaryPolicy.estimateBedtimeWindow(
+        val archivedSleepRecords = allDailyRecords.values.mapNotNull { rec ->
+            val bed = rec.bedtimeMinute ?: return@mapNotNull null
+            val wake = rec.wakeupMinute ?: return@mapNotNull null
+            val d = runCatching { LocalDate.parse(rec.date) }.getOrNull() ?: return@mapNotNull null
+            if (AccountDataBoundaryStore.isDateBeforeBoundary(d, boundaryDate)) return@mapNotNull null
+            ArchivedSleepRecord(wakeDate = d, bedtimeMinute = bed, wakeupMinute = wake)
+        }
+
+        val wakeDatesToRead = (
+            datesNeedingSleep.map { it.plusDays(1) } +
+                datesNeedingSleep +
+                archivedSleepRecords.map { it.wakeDate }
+            )
+            .distinct()
+            .map { it.toString() }
+        val sleepConfirmations = runCatching {
+            sleepConfirmationService(appCtx).readDates(wakeDatesToRead)
+        }.getOrDefault(emptyMap())
+
+        // 4. Personal baselines — 취침 탭(NightSummary)과 동일한 통합 수면 프로파일(요일별 추정·권장 취침) 사용
+        val mergedSleep = CalendarDayCyclePolicy.mergeArchivedSleepData(
+            liveSegments = segments,
+            liveCandidates = candidates,
+            archivedRecords = archivedSleepRecords,
             confirmations = sleepConfirmations,
-            candidates = candidates,
             zone = zone
         )
-        val baselineBedtimeMin = estimatedWindow?.let { it.avgStartHour * 60 + it.avgStartMinute }
-            ?: run {
-                val archivedBedtimes = allDailyRecords.values.mapNotNull { it.bedtimeMinute }
-                if (archivedBedtimes.isNotEmpty()) circularAvgMinute(archivedBedtimes) else null
+        val weeklySleepProfile = SleepSummaryPolicy.estimateWeeklySleepProfile(
+            confirmations = sleepConfirmations,
+            candidates = mergedSleep.candidates,
+            zone = zone
+        )
+        val globalWindow = weeklySleepProfile?.globalWindow
+        val globalEstimatedBedtimeMin = globalWindow?.let { it.avgStartHour * 60 + it.avgStartMinute }
+        val globalRecommendedBedtimeStartMin = globalWindow?.let {
+            it.recommendedBedtimeStartHour * 60 + it.recommendedBedtimeStartMinute
+        }
+        val globalRecommendedBedtimeEndMin = globalWindow?.let {
+            it.recommendedBedtimeEndHour * 60 + it.recommendedBedtimeEndMinute
+        }
+
+        // 데이터가 모자랄 때 사용할 목표 취침 시각 (직접 지정 취침 시각 -> 활성화된 취침 목표 순)
+        val goalBedtimeMin: Int? = runCatching {
+            val coachingSettings = UserCoachingSettingsStore(appCtx).loadSettings()
+            if (coachingSettings.customBedtimeHour != null && coachingSettings.customBedtimeMinute != null) {
+                coachingSettings.customBedtimeHour * 60 + coachingSettings.customBedtimeMinute
+            } else {
+                val goal = db.dao().goal("demo-guest", "BEDTIME")
+                val detail = goal?.goalId?.let { db.dao().bedtimeGoal(it) }
+                if (goal?.enabled == true && detail != null) detail.localMinuteOfDay else null
             }
+        }.getOrNull()
+
+        val baselineBedtimeMin = globalEstimatedBedtimeMin ?: goalBedtimeMin
 
         val activePhoneTotals = allDailyRecords.values.map { it.totalPhoneMs }.filter { it >= 10 * 60_000L }
+        val baselinePhoneDailySampleDays = activePhoneTotals.size
         val baselinePhoneDailyMs = if (activePhoneTotals.isNotEmpty()) activePhoneTotals.average().toLong() else null
 
         val activeSfTotals = allDailyRecords.values.map { it.shortformMs }.filter { it >= 60_000L }
@@ -502,36 +547,107 @@ internal object CalendarHealthLoader {
                 archiveRec?.shortformSpm
             }
 
-            // Pre-sleep window strictly inside `date`'s night (`date` -> `date + 1`), never `date 00:00..04:59`
-            val preSleepWindow = CalendarDayCyclePolicy.resolvePreSleepWindow(
+            // 해당 밤(다음 날 기상 요일)에 맞는 취침 탭 기준(요일별 평소 추정·권장 취침 시간대 -> 전체 평균 -> 목표값) 산출
+            val daySleepProfile = weeklySleepProfile?.dayProfiles?.get(nextDate.dayOfWeek)
+            val dateEstimatedBedtimeMin = daySleepProfile?.let { it.avgStartHour * 60 + it.avgStartMinute }
+                ?: globalEstimatedBedtimeMin
+            val dateRecommendedBedtimeStartMin = daySleepProfile?.let {
+                it.recommendedBedtimeHour * 60 + it.recommendedBedtimeMinute
+            } ?: globalRecommendedBedtimeStartMin
+            val dateRecommendedBedtimeEndMin = daySleepProfile?.let {
+                it.recommendedBedtimeEndHour * 60 + it.recommendedBedtimeEndMinute
+            } ?: globalRecommendedBedtimeEndMin
+            val dateBaselineSleepDurationMin = daySleepProfile?.avgDurationMinutes?.toDouble()
+                ?: globalWindow?.avgDurationMinutes?.toDouble()
+            val datePreSleepFallbackBedtimeMin = dateRecommendedBedtimeStartMin
+                ?: goalBedtimeMin
+                ?: dateEstimatedBedtimeMin
+
+            // 확정된 과거 날에 수면(>=3h 비사용)이 전혀 없고 실제 야간 활동이 감지되었거나 사용자가 수면 아님을 확인한 경우 -> 밤샘 판정
+            val nightStartWallMs = date.atTime(23, 0).atZone(zone).toInstant().toEpochMilli()
+            val nightEndWallMs = nextDate.atTime(6, 0).atZone(zone).toInstant().toEpochMilli()
+            val nightCheckWindow = TimeWindowMs(nightStartWallMs, nightEndWallMs)
+            val nightActivityMinutes = if (candidatePhoneSessions.isNotEmpty()) {
+                CalendarDayCyclePolicy.computeIntervalsOverlapMinutes(
+                    intervals = candidatePhoneSessions.map { it.startWallMs to it.endWallMs },
+                    window = nightCheckWindow
+                )
+            } else {
+                0.0
+            }
+            val nightActivitySessionCount = candidatePhoneSessions.count { s ->
+                minOf(s.endWallMs, nightEndWallMs) > maxOf(s.startWallMs, nightStartWallMs)
+            }
+            val isAllNighter = isFinalized &&
+                !isDateToday &&
+                nightSleep.bedtimeMinute == null &&
+                nightSleep.sleepDurationMinutes == null &&
+                (nightSleep.hasExplicitNoSleep || nightActivityMinutes >= 10.0 || nightActivitySessionCount >= 2)
+
+            // 권장 취침 시간대의 가장 앞 시각 기준 2시간 전부터 1시간 단위 점증 가중치(2~1h 전 35%, 1~0h 전 65%, 경과 100%) 적용
+            val preSleepWeightedWindows = CalendarDayCyclePolicy.resolveWeightedPreSleepWindows(
                 date = date,
                 today = today,
                 zone = zone,
                 nowWallMs = nowWallMs,
                 cycleBounds = cycleBounds,
+                recommendedBedtimeStartMinute = dateRecommendedBedtimeStartMin,
                 bedtimeStartWallMs = nightSleep.bedtimeStartWallMs,
-                isDateFinalized = isFinalized
+                isDateFinalized = isFinalized,
+                fallbackBedtimeMinute = datePreSleepFallbackBedtimeMin,
+                hasExplicitNoSleep = nightSleep.hasExplicitNoSleep || isAllNighter
             )
 
-            val preSleepUsageMin = computePreSleepPhoneMinutes(
-                today = today,
-                zone = zone,
-                isDateToday = isDateToday,
-                isDateYesterday = isDateYesterday,
-                isDateFinalized = isFinalized,
-                preSleepWindow = preSleepWindow,
-                candidateSessions = candidatePhoneSessions,
-                todayReport = todayReport
-            ) ?: archiveRec?.preSleepUsageMinutes
+            val rawPreSleepPhoneWeighted = if (isAllNighter) {
+                null
+            } else {
+                computeWeightedPreSleepPhoneUsage(
+                    today = today,
+                    zone = zone,
+                    isDateToday = isDateToday,
+                    isDateYesterday = isDateYesterday,
+                    isDateFinalized = isFinalized,
+                    windows = preSleepWeightedWindows,
+                    candidateSessions = candidatePhoneSessions,
+                    todayReport = todayReport
+                )
+            }
+            val rawPreSleepUsageMin = if (isAllNighter) {
+                null
+            } else {
+                rawPreSleepPhoneWeighted?.weightedMinutes ?: archiveRec?.preSleepUsageMinutes
+            }
 
-            val preSleepShortformMin = computePreSleepShortformMinutes(
-                zone = zone,
-                bedtimeStartWallMs = nightSleep.bedtimeStartWallMs,
-                preSleepWindow = preSleepWindow,
-                sfHourBuckets = sfHourBuckets,
-                candidateSfSessions = candidateSfSessions,
-                hasShortformTracking = hasShortformTracking
-            ) ?: archiveRec?.preSleepShortformMinutes
+            val rawPreSleepSfWeighted = if (isAllNighter) {
+                null
+            } else {
+                computeWeightedPreSleepShortformUsage(
+                    zone = zone,
+                    bedtimeStartWallMs = nightSleep.bedtimeStartWallMs,
+                    windows = preSleepWeightedWindows,
+                    sfHourBuckets = sfHourBuckets,
+                    candidateSfSessions = candidateSfSessions,
+                    hasShortformTracking = hasShortformTracking
+                )
+            }
+            val preSleepShortformMin = if (isAllNighter) {
+                null
+            } else {
+                rawPreSleepSfWeighted?.weightedMinutes ?: archiveRec?.preSleepShortformMinutes
+            }?.coerceIn(0.0, 60.0)
+
+            // 취침 전 총 화면 사용량은 물리적으로 같은 구간의 숏폼 사용량 이상이어야 함
+            val preSleepUsageMin = when {
+                rawPreSleepUsageMin != null && preSleepShortformMin != null ->
+                    maxOf(rawPreSleepUsageMin, preSleepShortformMin).coerceIn(0.0, 60.0)
+                rawPreSleepUsageMin != null -> rawPreSleepUsageMin.coerceIn(0.0, 60.0)
+                preSleepShortformMin != null && preSleepShortformMin > 0.0 -> preSleepShortformMin
+                else -> null
+            }
+            val isWeightedPreSleepComputed = rawPreSleepPhoneWeighted != null || rawPreSleepSfWeighted != null
+            val preSleepWeightedPercent = preSleepUsageMin?.let {
+                ((it / 60.0) * 100.0).roundToInt().coerceIn(0, 100)
+            }
 
             val isRestDay = archiveRec?.dayType == "REST_DAY" ||
                 date.dayOfWeek == DayOfWeek.SATURDAY ||
@@ -544,9 +660,16 @@ internal object CalendarHealthLoader {
                 bedtimeMinute = nightSleep.bedtimeMinute,
                 wakeupMinute = nightSleep.wakeupMinute,
                 sleepDurationMinutes = nightSleep.sleepDurationMinutes,
-                baselineBedtimeMinute = baselineBedtimeMin,
+                baselineBedtimeMinute = dateEstimatedBedtimeMin,
+                recommendedBedtimeMinute = dateRecommendedBedtimeStartMin,
+                recommendedBedtimeEndMinute = dateRecommendedBedtimeEndMin,
+                goalBedtimeMinute = goalBedtimeMin,
+                baselineSleepDurationMinutes = dateBaselineSleepDurationMin,
                 preSleepUsageMinutes = preSleepUsageMin,
                 preSleepShortformMinutes = preSleepShortformMin,
+                isWeightedPreSleep = isWeightedPreSleepComputed,
+                preSleepWeightedPercent = preSleepWeightedPercent,
+                isAllNighter = isAllNighter,
                 hasShortformTracking = hasShortformTracking,
                 shortformTotalMs = shortformMs,
                 shortformSwipes = shortformSwipes,
@@ -562,6 +685,7 @@ internal object CalendarHealthLoader {
                     (shortformMs.toDouble() / totalPhoneMs.toDouble()).coerceIn(0.0, 1.0)
                 } else null,
                 baselinePhoneDailyMs = baselinePhoneDailyMs,
+                baselinePhoneDailySampleDays = baselinePhoneDailySampleDays,
                 isRestDay = isRestDay
             )
 
@@ -662,85 +786,79 @@ internal object CalendarHealthLoader {
         bundle
     }
 
-    private fun computePreSleepPhoneMinutes(
+    private fun computeWeightedPreSleepPhoneUsage(
         today: LocalDate,
         zone: ZoneId,
         isDateToday: Boolean,
         isDateYesterday: Boolean,
         isDateFinalized: Boolean,
-        preSleepWindow: TimeWindowMs?,
+        windows: PreSleepWeightedWindows?,
         candidateSessions: List<ShortformPersonalStatsStore.PhoneSessionRecord>,
         todayReport: Report?
-    ): Double? {
-        val window = preSleepWindow ?: return null
+    ): WeightedPreSleepUsage? {
+        val w = windows ?: return null
 
         if (candidateSessions.isNotEmpty()) {
-            return CalendarDayCyclePolicy.computeIntervalsOverlapMinutes(
+            return CalendarDayCyclePolicy.computeWeightedIntervalsUsage(
                 intervals = candidateSessions.map { it.startWallMs to it.endWallMs },
-                window = window
+                windows = w
             )
         }
 
-        // Safe fallback using ONLY hours strictly inside `preSleepWindow` (NEVER today 00:00..02:59 for today!)
+        // Safe fallback using ONLY hours strictly inside `windows` (NEVER today 00:00..02:59 for today!)
         if ((isDateToday || (isDateYesterday && !isDateFinalized)) &&
             todayReport != null &&
             todayReport.values.size == 24
         ) {
-            return CalendarDayCyclePolicy.computeReportMinutesInWindow(
+            return CalendarDayCyclePolicy.computeWeightedReportUsage(
                 date = today,
                 hourlyMinutes = todayReport.values,
-                window = window,
+                windows = w,
                 zone = zone
             )
         }
         return null
     }
 
-    private fun computePreSleepShortformMinutes(
+    private fun computeWeightedPreSleepShortformUsage(
         zone: ZoneId,
         bedtimeStartWallMs: Long?,
-        preSleepWindow: TimeWindowMs?,
+        windows: PreSleepWeightedWindows?,
         sfHourBuckets: List<HourlyUsageBucket>,
         candidateSfSessions: List<ShortformPersonalStatsStore.SessionRecord>,
         hasShortformTracking: Boolean
-    ): Double? {
+    ): WeightedPreSleepUsage? {
         if (!hasShortformTracking) return null
-        val window = preSleepWindow ?: return null
+        val w = windows ?: return null
 
         if (bedtimeStartWallMs != null && candidateSfSessions.isNotEmpty()) {
             val intervals = candidateSfSessions.map { s ->
                 s.startWallMs to (s.startWallMs + s.durationMs).coerceAtLeast(s.updatedWallMs)
             }
-            return CalendarDayCyclePolicy.computeIntervalsOverlapMinutes(intervals, window)
+            return CalendarDayCyclePolicy.computeWeightedIntervalsUsage(intervals, w)
         }
 
         if (sfHourBuckets.isNotEmpty()) {
-            return CalendarDayCyclePolicy.computeHourlyBucketsOverlapMs(
+            return CalendarDayCyclePolicy.computeWeightedHourlyBucketsUsage(
                 buckets = sfHourBuckets,
-                window = window,
+                windows = w,
                 zone = zone
-            ) / 60_000.0
+            )
         }
 
         if (candidateSfSessions.isNotEmpty()) {
             val intervals = candidateSfSessions.map { s ->
                 s.startWallMs to (s.startWallMs + s.durationMs).coerceAtLeast(s.updatedWallMs)
             }
-            return CalendarDayCyclePolicy.computeIntervalsOverlapMinutes(intervals, window)
+            return CalendarDayCyclePolicy.computeWeightedIntervalsUsage(intervals, w)
         }
 
-        return 0.0
-    }
-
-    private fun circularAvgMinute(minutes: List<Int>): Int {
-        var sinSum = 0.0
-        var cosSum = 0.0
-        for (m in minutes) {
-            val angle = (((m % 1440) + 1440) % 1440) / 1440.0 * 2.0 * Math.PI
-            sinSum += Math.sin(angle)
-            cosSum += Math.cos(angle)
-        }
-        val avgAngle = (Math.atan2(sinSum, cosSum) + 2.0 * Math.PI) % (2.0 * Math.PI)
-        return (Math.round(avgAngle / (2.0 * Math.PI) * 1440.0) % 1440L).toInt()
+        return WeightedPreSleepUsage(
+            outerMinutes = 0.0,
+            innerMinutes = 0.0,
+            postStartMinutes = 0.0,
+            weightedMinutes = 0.0,
+            weightedPercent = 0
+        )
     }
 }

@@ -103,7 +103,7 @@ private fun decode(j: JSONObject) = JevSettings(
     continuousEnabled=j.optBoolean("continuousEnabled",true),continuousSeconds=j.optInt("continuousSeconds",900),
     returnsEnabled=j.optBoolean("returnsEnabled",true),returnsThreshold=j.optInt("returnsThreshold",3),
     bedtimeEnabled=j.optBoolean("bedtimeEnabled",true),bedtimeDelayMinutes=j.optInt("bedtimeDelayMinutes",0),
-    bedtimeWindowMinutes=j.optInt("bedtimeWindowMinutes",480),probabilityThreshold=j.optDouble("probabilityThreshold",0.8),
+    bedtimeWindowMinutes=j.optInt("bedtimeWindowMinutes",480),probabilityThreshold=j.optDouble("probabilityThreshold",0.75),
     reevaluateSeconds=j.optInt("reevaluateSeconds",300),additionalViewingSeconds=j.optInt("additionalViewingSeconds",300),
     resultTtlSeconds=j.optInt("resultTtlSeconds",30),laterSeconds=j.optInt("laterSeconds",300),
     dailyLimit=j.optInt("dailyLimit",20),personalizedEnabled=j.optBoolean("personalizedEnabled",true),revision=j.optLong("revision",1)
@@ -143,7 +143,7 @@ class JevStore private constructor(context: Context) {
     internal fun token(): String = tokenFile.read()?.takeIf { it.isNotBlank() } ?: error("테스트 토큰을 입력해 주세요.")
     internal fun readControl(key: String): String? = prefs.getString("control_$key",null)
     internal suspend fun writeControl(key: String, value: String?) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putString("control_$key",value).commit()) { "상태 저장 실패" }
+        prefs.edit().putString("control_$key", value).apply()
     }
     companion object {
         @Volatile private var instance: JevStore?=null

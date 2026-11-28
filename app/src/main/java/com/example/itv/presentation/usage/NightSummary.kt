@@ -4,14 +4,18 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,9 +25,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -38,8 +44,16 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.itv.composition.queryNightReport
 import com.example.itv.domain.records.*
 import com.example.itv.infrastructure.storage.MonthlyUsageArchiveStore
+import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
+import com.example.itv.presentation.components.ItvInkBorder
+import com.example.itv.presentation.components.ItvInkShadow
+import com.example.itv.presentation.components.ItvInsetSurface
 import com.example.itv.presentation.components.ItvLine
+import com.example.itv.presentation.components.ItvSeasonalCalendarBanner
+import com.example.itv.presentation.components.ItvSeasonalRoofTopAccent
+import com.example.itv.presentation.components.ItvTactileButton
+import com.example.itv.presentation.components.ItvTactileCard
 import com.example.itv.presentation.components.LocalDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -51,6 +65,16 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.seconds
 
+private val SLEEP_DAYS_OF_WEEK = listOf(
+    DayOfWeek.MONDAY to "월",
+    DayOfWeek.TUESDAY to "화",
+    DayOfWeek.WEDNESDAY to "수",
+    DayOfWeek.THURSDAY to "목",
+    DayOfWeek.FRIDAY to "금",
+    DayOfWeek.SATURDAY to "토",
+    DayOfWeek.SUNDAY to "일"
+)
+
 private fun Context.findHostActivity(): ComponentActivity? = when (this) {
     is ComponentActivity -> this
     is ContextWrapper -> baseContext.findHostActivity()
@@ -58,21 +82,44 @@ private fun Context.findHostActivity(): ComponentActivity? = when (this) {
 }
 
 /**
+ * Lightweight in-memory snapshot cache for the Sleep tab so switching tabs renders instantaneously
+ * without blocking on UsageStatsManager/Room IO or re-measuring from empty state.
+ */
+private object SleepTabMemoryCache {
+    @Volatile var nightReport: NightReport? = null
+    @Volatile var archivedRecords: List<ArchivedSleepRecord> = emptyList()
+    @Volatile var confirmations: Map<String, SleepConfirmation> = emptyMap()
+    @Volatile var loadedAtElapsedMs: Long = 0L
+
+    fun isFresh(nowElapsed: Long = SystemClock.elapsedRealtime()): Boolean =
+        nightReport != null && (nowElapsed - loadedAtElapsedMs) in 0L..30_000L
+}
+
+/**
  * Dedicated Sleep tab ("취침") displaying monthly sleep records with month-by-month navigation
  * matching the Calendar tab ("‹ YYYY년 M월 ›").
- * Detailed policy explanations (e.g. user-confirmation priority, averages, archive integration) live inside `?` help dialogs.
+ * Each major section is split into its own LazyColumn item so entering & scrolling never incurs
+ * a monolithic single-item layout/JIT spike.
  */
 @Composable
 fun SleepEstimationTabContent(
     modifier: Modifier = Modifier,
+    isTabActive: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
     onSleepDataChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
-    val inkColor = if (isDark) Color(0xFFE2EBE4) else Color(0xFF1E2433)
-    var nights by remember { mutableStateOf<NightReport?>(null) }
+    val inkColor = if (isDark) Color(0xFFE2EBE4) else Color(0xFF241E19)
+    val cardContentColor = if (isDark) Color(0xFFE6EFE8) else Color(0xFF241E19)
+
+    var nights by remember { mutableStateOf(SleepTabMemoryCache.nightReport) }
+    var archivedRecords by remember { mutableStateOf(SleepTabMemoryCache.archivedRecords) }
+    var confirmations by remember { mutableStateOf(SleepTabMemoryCache.confirmations) }
     var nightError by remember { mutableStateOf<String?>(null) }
+    var summaryError by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
+    var forceReloadTick by remember { mutableIntStateOf(0) }
     var showOverviewHelp by remember { mutableStateOf(false) }
 
     val today = remember(revision) { LocalDate.now() }
@@ -82,11 +129,16 @@ fun SleepEstimationTabContent(
         runCatching { YearMonth.parse(selectedMonthStr) }.getOrDefault(currentMonth)
     }
 
+    val confirmationService = remember(context) { com.example.itv.composition.sleepConfirmationService(context) }
+
     val owner = context.findHostActivity()
-    LaunchedEffect(owner) {
+    LaunchedEffect(owner, isTabActive) {
+        if (!isTabActive) return@LaunchedEffect
         val host = owner ?: return@LaunchedEffect
         host.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            revision++
+            if (!SleepTabMemoryCache.isFresh()) {
+                revision++
+            }
             while (isActive) {
                 delay(60.seconds)
                 revision++
@@ -94,30 +146,108 @@ fun SleepEstimationTabContent(
         }
     }
 
-    LaunchedEffect(revision) {
-        nightError = null
-        try {
-            val loadedNights = withContext(Dispatchers.IO) {
-                val raw = queryNightReport(context, 0)
-                val boundaryMs = com.example.itv.infrastructure.storage.AccountDataBoundaryStore.getFreshStartEpochMs(context)
-                com.example.itv.infrastructure.storage.AccountDataBoundaryStore.filterNightReport(raw, boundaryMs)
-            }
-            nights = loadedNights
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    MonthlyUsageArchiveStore.syncDailySnapshot(
-                        context = context,
-                        todayUsageReport = null,
-                        periodUsageReport = null,
-                        nightReport = loadedNights
-                    )
+    LaunchedEffect(revision, forceReloadTick, viewMonth) {
+        val mustFetchNights = nights == null || forceReloadTick > 0 || !SleepTabMemoryCache.isFresh()
+        var currentNights = nights
+        if (mustFetchNights) {
+            nightError = null
+            try {
+                val loadedNights = withContext(Dispatchers.IO) {
+                    val raw = queryNightReport(context, 0, finalizeActiveWake = true)
+                    val boundaryMs = com.example.itv.infrastructure.storage.AccountDataBoundaryStore.getFreshStartEpochMs(context)
+                    com.example.itv.infrastructure.storage.AccountDataBoundaryStore.filterNightReport(raw, boundaryMs)
                 }
+                currentNights = loadedNights
+                nights = loadedNights
+                SleepTabMemoryCache.nightReport = loadedNights
+                SleepTabMemoryCache.loadedAtElapsedMs = SystemClock.elapsedRealtime()
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        MonthlyUsageArchiveStore.syncDailySnapshot(
+                            context = context,
+                            todayUsageReport = null,
+                            periodUsageReport = null,
+                            nightReport = loadedNights
+                        )
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                nightError = "화면 기록을 조회하지 못했습니다."
             }
+        }
+
+        try {
+            val zone = currentNights?.zone ?: ZoneId.systemDefault()
+            val summaryToday = Instant.ofEpochMilli(currentNights?.now ?: System.currentTimeMillis())
+                .atZone(zone).toLocalDate()
+            val days = viewMonth.lengthOfMonth()
+            val loaded = withContext(Dispatchers.IO) {
+                val allArchived = MonthlyUsageArchiveStore.getAllDailyRecords(context)
+                val parsedArchived = allArchived.values.mapNotNull { rec ->
+                    val bed = rec.bedtimeMinute ?: return@mapNotNull null
+                    val wake = rec.wakeupMinute ?: return@mapNotNull null
+                    val d = runCatching { LocalDate.parse(rec.date) }.getOrNull() ?: return@mapNotNull null
+                    ArchivedSleepRecord(wakeDate = d, bedtimeMinute = bed, wakeupMinute = wake)
+                }
+                val monthDates = (1..viewMonth.lengthOfMonth()).map { viewMonth.atDay(it).toString() }
+                val dates = (
+                    (0L..maxOf(30L, days.toLong())).map { summaryToday.minusDays(it).toString() } +
+                        monthDates +
+                        currentNights?.segments.orEmpty().map { it.wakeDate.toString() } +
+                        allArchived.keys
+                    ).distinct()
+                val confs = confirmationService.readDates(dates)
+                parsedArchived to confs
+            }
+            archivedRecords = loaded.first
+            confirmations = loaded.second
+            SleepTabMemoryCache.archivedRecords = loaded.first
+            SleepTabMemoryCache.confirmations = loaded.second
+            summaryError = null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            nightError = "화면 기록을 조회하지 못했습니다."
+            summaryError = "수면 확인 기록 조회 실패 · 아래 값은 갱신되지 않았을 수 있습니다"
         }
+    }
+
+    val zone = nights?.zone ?: ZoneId.systemDefault()
+    val summaryToday = remember(nights?.now, zone) {
+        Instant.ofEpochMilli(nights?.now ?: System.currentTimeMillis()).atZone(zone).toLocalDate()
+    }
+    val nowZdt = remember(nights?.now, zone) {
+        Instant.ofEpochMilli(nights?.now ?: System.currentTimeMillis()).atZone(zone)
+    }
+    val mergedSleep = remember(nights, archivedRecords, confirmations, zone) {
+        CalendarDayCyclePolicy.mergeArchivedSleepData(
+            liveSegments = nights?.segments.orEmpty(),
+            liveCandidates = nights?.candidates.orEmpty(),
+            archivedRecords = archivedRecords,
+            confirmations = confirmations,
+            zone = zone
+        )
+    }
+    val bedtimeEstimate = remember(confirmations, mergedSleep.candidates, zone) {
+        SleepSummaryPolicy.estimateBedtimeWindow(
+            confirmations = confirmations,
+            candidates = mergedSleep.candidates,
+            zone = zone
+        )
+    }
+    val weeklySleepProfile = remember(confirmations, mergedSleep.candidates, zone) {
+        SleepSummaryPolicy.estimateWeeklySleepProfile(
+            confirmations = confirmations,
+            candidates = mergedSleep.candidates,
+            zone = zone
+        )
+    }
+    val adaptiveTarget = remember(weeklySleepProfile, nowZdt) {
+        SleepSummaryPolicy.getAdaptiveBedtimeTarget(
+            weeklyProfile = weeklySleepProfile,
+            now = nowZdt
+        )
     }
 
     if (showOverviewHelp) {
@@ -128,11 +258,12 @@ fun SleepEstimationTabContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "sleep_tab_header") {
+        item(key = "sleep_tab_header", contentType = "sleep_tab_header") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -145,17 +276,20 @@ fun SleepEstimationTabContent(
                     color = inkColor,
                     modifier = Modifier.align(Alignment.Center)
                 )
-                Surface(
+                ItvTactileButton(
+                    onClick = { showOverviewHelp = true },
                     shape = CircleShape,
-                    color = if (isDark) Color(0xFF28362B) else Color.White,
-                    border = BorderStroke(1.dp, if (isDark) ItvLine.copy(alpha = 0.5f) else ItvLine),
+                    containerColor = if (isDark) Color(0xFF28362B) else Color.White,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 1.6.dp,
+                    shadowOffsetX = 1.dp,
+                    shadowOffsetY = 2.dp,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .clickable { showOverviewHelp = true }
+                        .size(34.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = "?",
                             fontSize = 14.sp,
@@ -167,74 +301,163 @@ fun SleepEstimationTabContent(
             }
         }
 
-        item(key = "sleep_month_navigator") {
-            val navCardBg = if (isDark) Color(0xFF202B22) else RecordContentGreen
-            val navBtnBg = if (isDark) Color(0xFF2C392F) else Color.White
-            OutlinedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = navCardBg,
-                    contentColor = inkColor
-                ),
-                border = BorderStroke(1.dp, if (isDark) Color(0xFF3E5445) else ItvLine)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        item(key = "sleep_month_navigator", contentType = "sleep_month_navigator") {
+            val navBtnBg = if (isDark) Color(0xFF2B3B31) else Color.White
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ItvSeasonalRoofTopAccent(modifier = Modifier.padding(horizontal = 4.dp))
+                ItvTactileCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = ItvCardSurface,
+                    contentColor = inkColor,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 1.8.dp,
+                    shadowOffsetX = 2.dp,
+                    shadowOffsetY = 3.5.dp
                 ) {
-                    FilledTonalIconButton(
-                        onClick = { selectedMonthStr = viewMonth.minusMonths(1).toString() },
-                        modifier = Modifier.size(36.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = navBtnBg
-                        )
-                    ) {
-                        Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = inkColor)
-                    }
-
-                    Text(
-                        text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = inkColor,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    FilledTonalIconButton(
-                        onClick = {
-                            if (viewMonth < currentMonth) {
-                                selectedMonthStr = viewMonth.plusMonths(1).toString()
+                    ItvSeasonalCalendarBanner {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ItvTactileButton(
+                                onClick = { selectedMonthStr = viewMonth.minusMonths(1).toString() },
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                containerColor = navBtnBg,
+                                borderColor = ItvInkBorder,
+                                shadowColor = ItvInkShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 1.dp,
+                                shadowOffsetY = 2.dp
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = inkColor)
+                                }
                             }
-                        },
-                        enabled = viewMonth < currentMonth,
-                        modifier = Modifier.size(36.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = navBtnBg,
-                            disabledContainerColor = navBtnBg.copy(alpha = 0.4f)
-                        )
-                    ) {
-                        Text("›", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = inkColor)
+
+                            Text(
+                                text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = inkColor,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            val canGoNext = viewMonth < currentMonth
+                            ItvTactileButton(
+                                onClick = {
+                                    if (canGoNext) {
+                                        selectedMonthStr = viewMonth.plusMonths(1).toString()
+                                    }
+                                },
+                                enabled = canGoNext,
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                containerColor = if (canGoNext) navBtnBg else navBtnBg.copy(alpha = 0.45f),
+                                borderColor = if (canGoNext) ItvInkBorder else ItvLine,
+                                shadowColor = ItvInkShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 1.dp,
+                                shadowOffsetY = 2.dp
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "›",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (canGoNext) inkColor else inkColor.copy(alpha = 0.4f)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        item(key = "sleep_estimation_body") {
-            NightSummary(
-                report = nights,
-                error = nightError,
-                days = viewMonth.lengthOfMonth(),
-                selectedMonth = viewMonth,
-                onSleepDataChanged = {
-                    revision++
-                    onSleepDataChanged()
+        // Split into 3 lightweight LazyColumn cards to avoid monolithic 700-line composition/JIT stalls!
+        item(key = "sleep_weekly_rhythm_card", contentType = "sleep_weekly_rhythm_card") {
+            ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                containerColor = ItvCardSurface,
+                contentColor = cardContentColor,
+                borderColor = ItvInkBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 2.dp,
+                shadowOffsetX = 2.dp,
+                shadowOffsetY = 4.dp
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    SleepWeeklyRhythmSection(
+                        adaptiveTarget = adaptiveTarget,
+                        weeklySleepProfile = weeklySleepProfile,
+                        isDark = isDark,
+                        cardContentColor = cardContentColor
+                    )
                 }
-            )
+            }
+        }
+
+        if (bedtimeEstimate != null) {
+            item(key = "sleep_average_bedtime_card", contentType = "sleep_average_bedtime_card") {
+                ItvTactileCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    containerColor = ItvCardSurface,
+                    contentColor = cardContentColor,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 2.dp,
+                    shadowOffsetX = 2.dp,
+                    shadowOffsetY = 4.dp
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        SleepAverageBedtimeSection(
+                            bedtimeEstimate = bedtimeEstimate,
+                            isDark = isDark
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "sleep_records_and_clock_card", contentType = "sleep_records_and_clock_card") {
+            ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                containerColor = ItvCardSurface,
+                contentColor = cardContentColor,
+                borderColor = ItvInkBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 2.dp,
+                shadowOffsetX = 2.dp,
+                shadowOffsetY = 4.dp
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SleepRecordsAndClockSection(
+                        report = nights,
+                        error = nightError,
+                        summaryError = summaryError,
+                        days = viewMonth.lengthOfMonth(),
+                        selectedMonth = viewMonth,
+                        summaryToday = summaryToday,
+                        zone = zone,
+                        mergedSleep = mergedSleep,
+                        confirmations = confirmations,
+                        isDark = isDark,
+                        cardContentColor = cardContentColor,
+                        onSaved = {
+                            forceReloadTick++
+                            onSleepDataChanged()
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -300,48 +523,90 @@ internal fun NightSummary(
     }
 
     val isDark = LocalDarkTheme.current
-    val cardContentColor = if (isDark) Color(0xFFE2EBE4) else Color(0xFF243025)
-    OutlinedCard(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = RecordContentGreen,
-            contentColor = cardContentColor
+    val cardContentColor = if (isDark) Color(0xFFE6EFE8) else Color(0xFF241E19)
+    val nowZdt = remember(report?.now, zone) {
+        Instant.ofEpochMilli(report?.now ?: System.currentTimeMillis()).atZone(zone)
+    }
+    val bedtimeEstimate = remember(confirmations, mergedSleep.candidates, zone) {
+        SleepSummaryPolicy.estimateBedtimeWindow(
+            confirmations = confirmations,
+            candidates = mergedSleep.candidates,
+            zone = zone
         )
+    }
+    val weeklySleepProfile = remember(confirmations, mergedSleep.candidates, zone) {
+        SleepSummaryPolicy.estimateWeeklySleepProfile(
+            confirmations = confirmations,
+            candidates = mergedSleep.candidates,
+            zone = zone
+        )
+    }
+    val adaptiveTarget = remember(weeklySleepProfile, nowZdt) {
+        SleepSummaryPolicy.getAdaptiveBedtimeTarget(
+            weeklyProfile = weeklySleepProfile,
+            now = nowZdt
+        )
+    }
+
+    ItvTactileCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        containerColor = ItvCardSurface,
+        contentColor = cardContentColor,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 2.dp,
+        shadowOffsetX = 2.dp,
+        shadowOffsetY = 4.dp
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            var showSleepRhythmHelp by remember { mutableStateOf(false) }
-            var showBedtimeEstimateHelp by remember { mutableStateOf(false) }
-            var showSleepClockHelp by remember { mutableStateOf(false) }
+            SleepWeeklyRhythmSection(
+                adaptiveTarget = adaptiveTarget,
+                weeklySleepProfile = weeklySleepProfile,
+                isDark = isDark,
+                cardContentColor = cardContentColor
+            )
+            if (bedtimeEstimate != null) {
+                SleepAverageBedtimeSection(
+                    bedtimeEstimate = bedtimeEstimate,
+                    isDark = isDark
+                )
+            }
+            SleepRecordsAndClockSection(
+                report = report,
+                error = error,
+                summaryError = summaryError,
+                days = days,
+                selectedMonth = selectedMonth,
+                summaryToday = summaryToday,
+                zone = zone,
+                mergedSleep = mergedSleep,
+                confirmations = confirmations,
+                isDark = isDark,
+                cardContentColor = cardContentColor,
+                onSaved = {
+                    revision++
+                    onSleepDataChanged()
+                }
+            )
+        }
+    }
+}
 
-            val nowZdt = remember(report?.now, zone) {
-                Instant.ofEpochMilli(report?.now ?: System.currentTimeMillis()).atZone(zone)
-            }
-            val bedtimeEstimate = remember(confirmations, mergedSleep.candidates, zone) {
-                SleepSummaryPolicy.estimateBedtimeWindow(
-                    confirmations = confirmations,
-                    candidates = mergedSleep.candidates,
-                    zone = zone
-                )
-            }
-            val weeklySleepProfile = remember(confirmations, mergedSleep.candidates, zone) {
-                SleepSummaryPolicy.estimateWeeklySleepProfile(
-                    confirmations = confirmations,
-                    candidates = mergedSleep.candidates,
-                    zone = zone
-                )
-            }
-            val adaptiveTarget = remember(weeklySleepProfile, nowZdt) {
-                SleepSummaryPolicy.getAdaptiveBedtimeTarget(
-                    weeklyProfile = weeklySleepProfile,
-                    now = nowZdt
-                )
-            }
+@Composable
+private fun SleepWeeklyRhythmSection(
+    adaptiveTarget: SleepSummaryPolicy.AdaptiveBedtimeTarget,
+    weeklySleepProfile: SleepSummaryPolicy.WeeklySleepProfile?,
+    isDark: Boolean,
+    cardContentColor: Color
+) {
+    var showSleepRhythmHelp by remember { mutableStateOf(false) }
 
             // 1. 요일별 수면 리듬 & 내일 취침 예측 카드
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (isDark) Color(0xFF202B22) else Color.White.copy(alpha = 0.90f),
-                border = BorderStroke(1.dp, if (isDark) Color(0xFF3E5445) else Color(0xFFB7D5AE)),
+                color = ItvInsetSurface,
+                border = BorderStroke(1.dp, ItvLine),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -356,20 +621,20 @@ internal fun NightSummary(
                         HelpBadgeButton(isDark = isDark) { showSleepRhythmHelp = true }
                     }
 
-                    // Adaptive Target Highlight Banner (오늘 밤 목표 & 내일 기상)
+                    // Adaptive Target Highlight Banner (오늘 밤 추정 취침 & 기상 기준 권장 취침)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isDark) Color(0xFF28382C) else Color(0xFFE8F5E9),
-                        border = BorderStroke(1.dp, if (isDark) Color(0xFF4A6852) else Color(0xFFA5D6A7)),
+                        color = if (isDark) Color(0xFF22362B) else Color(0xFFE1F3E6),
+                        border = BorderStroke(1.dp, if (isDark) Color(0xFF4A735A) else Color(0xFF97CDA8)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    "🌙 오늘 밤 권장 취침:",
+                                    "🌙 오늘 밤 추정 취침:",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isDark) Color(0xFFE2EBE4) else Color(0xFF1B4332)
@@ -382,10 +647,32 @@ internal fun NightSummary(
                                 )
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    "내일 예상 기상 %02d:%02d".format(
+                                    "예상 기상 %02d:%02d".format(
                                         adaptiveTarget.expectedWakeHour,
                                         adaptiveTarget.expectedWakeMinute
                                     ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isDark) Color(0xFFA5C4B5) else Color(0xFF52796F)
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "✨ 기상 기준 권장 취침:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isDark) Color(0xFFCDE6D6) else Color(0xFF2D5A44)
+                                )
+                                Text(
+                                    adaptiveTarget.formatRecommendedRange(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
+                                )
+                                Text(
+                                    "(7~8시간 수면 기준)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isDark) Color(0xFFA5C4B5) else Color(0xFF52796F)
                                 )
@@ -411,27 +698,18 @@ internal fun NightSummary(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val daysOfWeek = listOf(
-                            DayOfWeek.MONDAY to "월",
-                            DayOfWeek.TUESDAY to "화",
-                            DayOfWeek.WEDNESDAY to "수",
-                            DayOfWeek.THURSDAY to "목",
-                            DayOfWeek.FRIDAY to "금",
-                            DayOfWeek.SATURDAY to "토",
-                            DayOfWeek.SUNDAY to "일"
-                        )
-                        daysOfWeek.forEach { (dow, dowName) ->
+                        SLEEP_DAYS_OF_WEEK.forEach { (dow, dowName) ->
                             val profile = weeklySleepProfile?.dayProfiles?.get(dow)
                             val isTargetTomorrow = dow == adaptiveTarget.targetWakeDayOfWeek
                             val chipBg = when {
-                                isTargetTomorrow -> if (isDark) Color(0xFF384E3F) else Color(0xFFC8E6C9)
-                                profile != null -> if (isDark) Color(0xFF253027) else Color(0xFFF1F8E9)
-                                else -> if (isDark) Color(0xFF1E2822) else Color(0xFFF5F5F5)
+                                isTargetTomorrow -> if (isDark) Color(0xFF2D4B3A) else Color(0xFFCBEBD5)
+                                profile != null -> if (isDark) Color(0xFF24332A) else Color.White
+                                else -> if (isDark) Color(0xFF1B241F) else Color(0xFFF1ECE3)
                             }
                             val chipBorder = when {
-                                isTargetTomorrow -> if (isDark) Color(0xFF5ED38C) else Color(0xFF2E7D32)
-                                profile != null -> if (isDark) Color(0xFF3E5445) else Color(0xFFC8DEC0)
-                                else -> if (isDark) Color(0xFF2C3930) else Color(0xFFE0E0E0)
+                                isTargetTomorrow -> if (isDark) Color(0xFF5ED38C) else Color(0xFF237A4B)
+                                profile != null -> if (isDark) Color(0xFF40594A) else Color(0xFFCFC5B6)
+                                else -> if (isDark) Color(0xFF2C3B32) else Color(0xFFDAD1C3)
                             }
 
                             Surface(
@@ -527,10 +805,10 @@ internal fun NightSummary(
                     },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("• 기상 시간 분석: 아침에 폰을 켜는 시각을 요일별로 파악합니다.", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 맞춤 취침 추천: 내일 일어날 시간에 맞춰 건강 수면(7~8시간)을 역산해 오늘 밤 잘 시간을 알려줍니다.", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 장기 기록 통합: OS가 보관하는 최근 기록과 앱에 저장된 장기 아카이브·사용자 확인 기록을 함께 반영합니다.", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 평일 출근/등교와 주말 휴식 리듬에 맞춰 자동으로 조절됩니다.", style = MaterialTheme.typography.bodyMedium)
+                            Text("• 오늘 밤 추정 취침: 내일 기상 요일의 평소 실제 취침 패턴을 바탕으로 계산한 시각입니다.", style = MaterialTheme.typography.bodyMedium)
+                            Text("• 기상 기준 권장 취침: 내일 예상 기상 시각에서 성인 권장 수면량(7~8시간)을 역산한 권장 취침 시간대(예: 22:00~23:00)입니다.", style = MaterialTheme.typography.bodyMedium)
+                            Text("• 취침 전 2시간 점증 가중: 권장 취침 시작 2시간 전부터 1시간 단위로 가중치(2~1시간 전 35%, 1~0시간 전 65%)가 커져 캘린더 점수에 반영됩니다.", style = MaterialTheme.typography.bodyMedium)
+                            Text("• 장기 기록 통합 & 개입 연동: OS·아카이브 수면 기록을 통합해 권장 취침 시간대에 가까워질수록 개입 기준 확률도 자동으로 민감해집니다.", style = MaterialTheme.typography.bodyMedium)
                         }
                     },
                     confirmButton = {
@@ -541,42 +819,49 @@ internal fun NightSummary(
                 )
             }
 
+}
+
+@Composable
+private fun SleepAverageBedtimeSection(
+    bedtimeEstimate: SleepSummaryPolicy.EstimatedBedtimeWindow,
+    isDark: Boolean
+) {
+    var showBedtimeEstimateHelp by remember { mutableStateOf(false) }
+
             // 2. 평소 추정 취침 시각 (전체 평균)
-            if (bedtimeEstimate != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isDark) Color(0xFF253027) else Color.White.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, if (isDark) Color(0xFF3E5445) else Color(0xFFC8DEC0)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "평소 추정 취침 시각 (전체 평균)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            HelpBadgeButton(isDark = isDark, compact = true) { showBedtimeEstimateHelp = true }
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "${bedtimeEstimate.validCount}일 반영",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isDark) Color(0xFFA5C4B5) else Color(0xFF52796F)
-                            )
-                        }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ItvInsetSurface,
+                border = BorderStroke(1.dp, ItvLine),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "평균 취침 %02d:%02d ~ 기상 %02d:%02d (평균 %d시간 %d분)".format(
-                                bedtimeEstimate.avgStartHour, bedtimeEstimate.avgStartMinute,
-                                bedtimeEstimate.avgEndHour, bedtimeEstimate.avgEndMinute,
-                                bedtimeEstimate.avgDurationMinutes / 60L, bedtimeEstimate.avgDurationMinutes % 60L
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
+                            "평소 추정 취침 시각 (전체 평균)",
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (isDark) Color(0xFF5ED38C) else Color(0xFF2D6A4F)
+                            color = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        HelpBadgeButton(isDark = isDark, compact = true) { showBedtimeEstimateHelp = true }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "${bedtimeEstimate.validCount}일 반영",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDark) Color(0xFFA5C4B5) else Color(0xFF52796F)
                         )
                     }
+                    Text(
+                        text = "평균 취침 %02d:%02d ~ 기상 %02d:%02d (평균 %d시간 %d분)".format(
+                            bedtimeEstimate.avgStartHour, bedtimeEstimate.avgStartMinute,
+                            bedtimeEstimate.avgEndHour, bedtimeEstimate.avgEndMinute,
+                            bedtimeEstimate.avgDurationMinutes / 60L, bedtimeEstimate.avgDurationMinutes % 60L
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) Color(0xFF5ED38C) else Color(0xFF2D6A4F)
+                    )
                 }
             }
 
@@ -609,6 +894,24 @@ internal fun NightSummary(
                     }
                 )
             }
+}
+
+@Composable
+private fun SleepRecordsAndClockSection(
+    report: NightReport?,
+    error: String?,
+    summaryError: String?,
+    days: Int,
+    selectedMonth: YearMonth?,
+    summaryToday: LocalDate,
+    zone: ZoneId,
+    mergedSleep: MergedSleepData,
+    confirmations: Map<String, SleepConfirmation>,
+    isDark: Boolean,
+    cardContentColor: Color,
+    onSaved: () -> Unit
+) {
+    var showSleepClockHelp by remember { mutableStateOf(false) }
 
             // 3. 수면 기록 & 비사용 시계 섹션 (사용자 확인 우선·평균 규칙 등은 ? 아이콘 안에 정리)
             Row(
@@ -629,23 +932,37 @@ internal fun NightSummary(
                 HelpBadgeButton(isDark = isDark) { showSleepClockHelp = true }
             }
 
-            if (selectedMonth != null) {
-                val todayMonth = YearMonth.from(summaryToday)
-                val monthDates = when {
-                    selectedMonth.isAfter(todayMonth) -> emptyList()
-                    selectedMonth == todayMonth -> (1..summaryToday.dayOfMonth).map { selectedMonth.atDay(it) }
-                    else -> (1..selectedMonth.lengthOfMonth()).map { selectedMonth.atDay(it) }
+            val segmentsByDate = remember(mergedSleep) {
+                buildMap<LocalDate, NightSegment> {
+                    for (seg in mergedSleep.segments) {
+                        if (seg.end != null && !containsKey(seg.wakeDate)) {
+                            put(seg.wakeDate, seg)
+                        }
+                    }
                 }
-                val monthMinutes = monthDates.map { date ->
-                    SleepSummaryPolicy.minutes(
-                        date,
-                        mergedSleep.segments.firstOrNull { it.wakeDate == date && it.end != null }?.minutes,
-                        confirmations
+            }
+            val candidatesByDate = remember(mergedSleep) {
+                mergedSleep.candidates.filter { it.end != null }.groupBy { it.wakeDate }
+            }
+
+            if (selectedMonth != null) {
+                val monthStats = remember(selectedMonth, summaryToday, segmentsByDate, confirmations) {
+                    val todayMonth = YearMonth.from(summaryToday)
+                    val monthDates = when {
+                        selectedMonth.isAfter(todayMonth) -> emptyList()
+                        selectedMonth == todayMonth -> (1..summaryToday.dayOfMonth).map { selectedMonth.atDay(it) }
+                        else -> (1..selectedMonth.lengthOfMonth()).map { selectedMonth.atDay(it) }
+                    }
+                    val monthMinutes = monthDates.map { date ->
+                        SleepSummaryPolicy.minutes(date, segmentsByDate[date]?.minutes, confirmations)
+                    }
+                    Triple(
+                        SleepSummaryPolicy.average(monthMinutes)?.roundToLong(),
+                        monthMinutes.count { it != null },
+                        monthDates.size
                     )
                 }
-                val average = SleepSummaryPolicy.average(monthMinutes)
-                val averageRounded = average?.roundToLong()
-                val recordedCount = monthMinutes.count { it != null }
+                val (averageRounded, recordedCount, totalMonthDays) = monthStats
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -661,24 +978,21 @@ internal fun NightSummary(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${recordedCount}/${monthDates.size}일",
+                        text = "${recordedCount}/${totalMonthDays}일",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isDark) Color(0xFFA5C4B5) else Color(0xFF52796F)
                     )
                 }
             } else if (days != 1) {
                 val averageDays = if (days == 30) 30 else 7
-                val recentMinutes = (1L..averageDays.toLong()).map { offset ->
-                    val date = summaryToday.minusDays(offset)
-                    SleepSummaryPolicy.minutes(
-                        date,
-                        mergedSleep.segments.firstOrNull { it.wakeDate == date && it.end != null }?.minutes,
-                        confirmations
-                    )
+                val recentStats = remember(averageDays, summaryToday, segmentsByDate, confirmations) {
+                    val recentMinutes = (1L..averageDays.toLong()).map { offset ->
+                        val date = summaryToday.minusDays(offset)
+                        SleepSummaryPolicy.minutes(date, segmentsByDate[date]?.minutes, confirmations)
+                    }
+                    SleepSummaryPolicy.average(recentMinutes)?.roundToLong() to recentMinutes.count { it != null }
                 }
-                val average = SleepSummaryPolicy.average(recentMinutes)
-                val averageRounded = average?.roundToLong()
-                val recordedCount = recentMinutes.count { it != null }
+                val (averageRounded, recordedCount) = recentStats
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -704,14 +1018,16 @@ internal fun NightSummary(
             summaryError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             val today = summaryToday
-            val rows = mergedSleep.segments.filter {
-                it.end != null && when {
-                    selectedMonth != null ->
-                        YearMonth.from(it.wakeDate) == selectedMonth && !it.wakeDate.isAfter(today)
-                    days == 1 -> it.wakeDate == today
-                    else -> it.wakeDate >= today.minusDays(days.toLong()) && it.wakeDate < today
-                }
-            }.sortedByDescending { it.wakeDate }
+            val rows = remember(mergedSleep, selectedMonth, days, today) {
+                mergedSleep.segments.filter {
+                    it.end != null && when {
+                        selectedMonth != null ->
+                            YearMonth.from(it.wakeDate) == selectedMonth && !it.wakeDate.isAfter(today)
+                        days == 1 -> it.wakeDate == today
+                        else -> it.wakeDate >= today.minusDays(days.toLong()) && it.wakeDate < today
+                    }
+                }.sortedByDescending { it.wakeDate }
+            }
 
             val showBarChart = selectedMonth != null || days != 1
             var selectedDateKey by rememberSaveable(days, selectedMonth?.toString()) { mutableStateOf<String?>(null) }
@@ -735,6 +1051,13 @@ internal fun NightSummary(
                 )
                 else -> {
                     if (showBarChart) {
+                        val legendDirectColor = if (isDark) Color(0xFF5C7CFA) else Color(0xFF3B5BDB)
+                        val legendAutoColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+                        val legendUnselectedColor = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
+                        val chartBoxBg = ItvInsetSurface
+                        val gridColor = if (isDark) Color(0xFF314539) else Color(0xFFD9D0C3)
+                        val boxBorderColor = if (isDark) Color(0xFF2E4035) else Color(0xFFD6CEC0)
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -742,10 +1065,6 @@ internal fun NightSummary(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val legendDirectColor = if (isDark) Color(0xFF5C7CFA) else Color(0xFF3B5BDB)
-                            val legendAutoColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-                            val legendUnselectedColor = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
-
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -779,20 +1098,22 @@ internal fun NightSummary(
                                 }
                                 Text("시간", style = MaterialTheme.typography.labelSmall)
                             }
-                            Row(
-                                Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(rememberScrollState()),
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                rows.forEach { row ->
+                                items(
+                                    items = rows,
+                                    key = { it.wakeDate.toString() },
+                                    contentType = { "sleep_bar" }
+                                ) { row ->
                                     val shownMinutes = SleepSummaryPolicy.minutes(row.wakeDate, row.minutes, confirmations) ?: row.minutes
                                     val conf = confirmations[row.wakeDate.toString()]
-                                    val dayCandidates = mergedSleep.candidates.filter { it.wakeDate == row.wakeDate && it.end != null }
+                                    val dayCandidateCount = candidatesByDate[row.wakeDate]?.size ?: 0
                                     val barColor = when {
-                                        conf?.choice == "SLEEP" -> if (isDark) Color(0xFF5C7CFA) else Color(0xFF3B5BDB)
-                                        conf == null && dayCandidates.size == 1 -> if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-                                        else -> if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
+                                        conf?.choice == "SLEEP" -> legendDirectColor
+                                        conf == null && dayCandidateCount == 1 -> legendAutoColor
+                                        else -> legendUnselectedColor
                                     }
                                     val isBarSelected = selected?.wakeDate == row.wakeDate
                                     Column(
@@ -802,28 +1123,28 @@ internal fun NightSummary(
                                         },
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
-                                        val chartBoxBg = if (isDark) Color(0xFF1E2822) else Color.White
-                                        val gridColor = if (isDark) Color(0xFF2E3E34) else Color(0xFFE2E5EA)
                                         Box(
                                             Modifier
                                                 .width(54.dp)
                                                 .height(200.dp)
-                                                .background(chartBoxBg, RoundedCornerShape(6.dp))
-                                                .then(
-                                                    if (isBarSelected) {
-                                                        Modifier.border(2.dp, ItvGreen, RoundedCornerShape(6.dp))
-                                                    } else {
-                                                        Modifier
+                                                .background(chartBoxBg, RoundedCornerShape(8.dp))
+                                                .border(
+                                                    width = if (isBarSelected) 2.dp else 1.dp,
+                                                    color = if (isBarSelected) ItvGreen else boxBorderColor,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .drawWithCache {
+                                                    val w = size.width
+                                                    val h = size.height
+                                                    onDrawBehind {
+                                                        for (tick in 0..5) {
+                                                            val y = h * tick / 5f
+                                                            drawLine(gridColor, Offset(0f, y), Offset(w, y))
+                                                        }
                                                     }
-                                                ),
+                                                },
                                             contentAlignment = Alignment.BottomCenter
                                         ) {
-                                            Canvas(Modifier.fillMaxSize()) {
-                                                for (tick in 0..5) {
-                                                    val y = size.height * tick / 5f
-                                                    drawLine(gridColor, Offset(0f, y), Offset(size.width, y))
-                                                }
-                                            }
                                             Box(
                                                 Modifier
                                                     .width(22.dp)
@@ -831,8 +1152,9 @@ internal fun NightSummary(
                                                     .background(barColor, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
                                             )
                                         }
+                                        val roundedMins = shownMinutes.roundToLong()
                                         Text(
-                                            "${shownMinutes.roundToLong() / 60}시간 ${shownMinutes.roundToLong() % 60}분",
+                                            "${roundedMins / 60}시간 ${roundedMins % 60}분",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = if (isBarSelected) FontWeight.Bold else FontWeight.Normal
                                         )
@@ -861,10 +1183,11 @@ internal fun NightSummary(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        val otherCandidates = mergedSleep.candidates.filter {
-                            it.wakeDate == row.wakeDate && it.end != null &&
-                                !(it.start == row.start && it.end == row.end)
-                        }.sortedBy { it.start }
+                        val otherCandidates = remember(candidatesByDate, row) {
+                            candidatesByDate[row.wakeDate].orEmpty()
+                                .filter { !(it.start == row.start && it.end == row.end) }
+                                .sortedBy { it.start }
+                        }
                         val confirmation = confirmations[row.wakeDate.toString()]
                         val displayRow = if (confirmation?.choice == "SLEEP" && confirmation.startMs != null && confirmation.endMs != null) {
                             row.copy(
@@ -889,10 +1212,7 @@ internal fun NightSummary(
                             row.wakeDate,
                             zone,
                             listOf(row) + otherCandidates,
-                            onSaved = {
-                                revision++
-                                onSleepDataChanged()
-                            }
+                            onSaved = onSaved
                         )
                     }
                 }
@@ -904,8 +1224,6 @@ internal fun NightSummary(
                     onDismiss = { showSleepClockHelp = false }
                 )
             }
-        }
-    }
 }
 
 @Composable
@@ -1040,9 +1358,70 @@ internal fun SleepClock(
                     }
                 }
             }
-            Canvas(
+            val clockBorderColor = if (isDark) Color(0xFF3B5344) else Color(0xFF2A3B31)
+            val otherArcSpecs = remember(others, zone) {
+                others.map { candidate ->
+                    val candidateStart = Instant.ofEpochMilli(candidate.start).atZone(zone)
+                    val minute = candidateStart.hour * 60 + candidateStart.minute + candidateStart.second / 60f
+                    val candidateStartAngle = minute / 1440f * 360f - 90f
+                    val candidateSweep = (candidate.minutes / 1440.0 * 360.0).coerceIn(0.0, 360.0).toFloat()
+                    candidateStartAngle to candidateSweep
+                }
+            }
+            Box(
                 Modifier
                     .fillMaxSize()
+                    .graphicsLayer()
+                    .drawWithCache {
+                        val diameter = size.minDimension * 0.78f
+                        val radius = diameter / 2f
+                        val borderRadius = radius + 8.dp.toPx()
+                        val arcTopLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+                        val arcSize = Size(diameter, diameter)
+                        val centerPt = Offset(size.width / 2f, size.height / 2f)
+                        val tickStrokePx = 2.dp.toPx()
+                        val outerR = radius - 5.dp.toPx()
+                        val majorInnerR = outerR - 10.dp.toPx()
+                        val minorInnerR = outerR - 4.dp.toPx()
+                        val tickLines = List(24) { hour ->
+                            val angle = Math.toRadians(hour * 15.0 - 90.0)
+                            val c = cos(angle).toFloat()
+                            val s = sin(angle).toFloat()
+                            val innerR = if (hour % 6 == 0) majorInnerR else minorInnerR
+                            Offset(centerPt.x + c * innerR, centerPt.y + s * innerR) to
+                                Offset(centerPt.x + c * outerR, centerPt.y + s * outerR)
+                        }
+                        onDrawBehind {
+                            drawCircle(clockBorderColor, radius = borderRadius, center = centerPt)
+                            drawCircle(Color(0xFF66B978), radius = radius, center = centerPt)
+                            // All candidates share the end date; draw alternatives first, main last.
+                            for (i in otherArcSpecs.indices) {
+                                val (cStart, cSweep) = otherArcSpecs[i]
+                                drawArc(
+                                    Color(0xFFF39A38),
+                                    cStart,
+                                    cSweep,
+                                    true,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize
+                                )
+                            }
+                            if (showMain) {
+                                drawArc(
+                                    Color(0xFFE35D62),
+                                    startAngle,
+                                    sweep,
+                                    true,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize
+                                )
+                            }
+                            for (i in tickLines.indices) {
+                                val (p0, p1) = tickLines[i]
+                                drawLine(Color.White, p0, p1, tickStrokePx)
+                            }
+                        }
+                    }
                     .pointerInput(row.start, row.end, zone, others, showMain, confirmed, onPick) {
                         detectTapGestures { point ->
                             val dx = point.x - size.width / 2f
@@ -1082,49 +1461,7 @@ internal fun SleepClock(
                             }
                         }
                     }
-            ) {
-                val diameter = size.minDimension * 0.78f
-                val left = (size.width - diameter) / 2
-                val top = (size.height - diameter) / 2
-                val clockBorderColor = if (isDark) Color(0xFF161C18) else Color(0xFF35443B)
-                drawCircle(clockBorderColor, radius = diameter / 2 + 8.dp.toPx())
-                drawCircle(Color(0xFF66B978), radius = diameter / 2)
-                // All candidates share the end date; draw alternatives first, main last.
-                others.forEach { candidate ->
-                    val candidateStart = Instant.ofEpochMilli(candidate.start).atZone(zone)
-                    val minute = candidateStart.hour * 60 + candidateStart.minute + candidateStart.second / 60f
-                    val candidateSweep = (candidate.minutes / 1440.0 * 360).coerceIn(0.0, 360.0).toFloat()
-                    drawArc(
-                        Color(0xFFF39A38),
-                        minute / 1440f * 360 - 90,
-                        candidateSweep,
-                        true,
-                        topLeft = Offset(left, top),
-                        size = Size(diameter, diameter)
-                    )
-                }
-                if (showMain) {
-                    drawArc(
-                        Color(0xFFE35D62),
-                        startAngle,
-                        sweep,
-                        true,
-                        topLeft = Offset(left, top),
-                        size = Size(diameter, diameter)
-                    )
-                }
-                for (hour in 0 until 24) {
-                    val angle = Math.toRadians(hour * 15.0 - 90)
-                    val outer = diameter / 2 - 5.dp.toPx()
-                    val inner = outer - if (hour % 6 == 0) 10.dp.toPx() else 4.dp.toPx()
-                    drawLine(
-                        Color.White,
-                        Offset(center.x + cos(angle).toFloat() * inner, center.y + sin(angle).toFloat() * inner),
-                        Offset(center.x + cos(angle).toFloat() * outer, center.y + sin(angle).toFloat() * outer),
-                        2.dp.toPx()
-                    )
-                }
-            }
+            )
             Text("00", Modifier.align(Alignment.TopCenter), style = MaterialTheme.typography.labelMedium)
             Text("06", Modifier.align(Alignment.CenterEnd), style = MaterialTheme.typography.labelMedium)
             Text("12", Modifier.align(Alignment.BottomCenter), style = MaterialTheme.typography.labelMedium)

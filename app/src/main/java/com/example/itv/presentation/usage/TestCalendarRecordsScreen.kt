@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,15 +50,27 @@ import com.example.itv.domain.records.DailyHealthTier
 import com.example.itv.domain.records.HealthAxisScore
 import com.example.itv.domain.records.NightReport
 import com.example.itv.domain.records.Report
+import com.example.itv.domain.reward.CalendarStreakPolicy
+import com.example.itv.domain.reward.ChestClaimStatus
+import com.example.itv.infrastructure.reward.CalendarRewardStore
+import com.example.itv.infrastructure.reward.UserRewardStore
 import com.example.itv.infrastructure.storage.AccountDataBoundaryStore
 import com.example.itv.infrastructure.storage.CalendarHealthLoader
 import com.example.itv.infrastructure.storage.CalendarMonthHealthBundle
 import com.example.itv.infrastructure.storage.DayResolvedFacts
 import com.example.itv.infrastructure.storage.MonthlyHealthTally
 import com.example.itv.infrastructure.storage.MonthlyUsageArchiveStore
+import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
+import com.example.itv.presentation.components.ItvInkBorder
+import com.example.itv.presentation.components.ItvInkShadow
+import com.example.itv.presentation.components.ItvInsetSurface
 import com.example.itv.presentation.components.ItvLine
 import com.example.itv.presentation.components.ItvMint
+import com.example.itv.presentation.components.ItvSeasonalCalendarBanner
+import com.example.itv.presentation.components.ItvSeasonalRoofTopAccent
+import com.example.itv.presentation.components.ItvTactileButton
+import com.example.itv.presentation.components.ItvTactileCard
 import com.example.itv.presentation.components.LocalDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -74,11 +87,11 @@ import kotlin.math.roundToLong
 
 private val CardInk: Color
     @Composable
-    get() = if (LocalDarkTheme.current) Color(0xFFE2EBE4) else Color(0xFF1E2433)
+    get() = if (LocalDarkTheme.current) Color(0xFFE2EBE4) else Color(0xFF241E19)
 
 private val CardSubInk: Color
     @Composable
-    get() = if (LocalDarkTheme.current) Color(0xFFA6B7A9) else Color(0xFF505A74)
+    get() = if (LocalDarkTheme.current) Color(0xFFA6B7A9) else Color(0xFF61564B)
 
 private enum class CalendarDetailTab(val label: String) {
     COACHING("🏅 건강 리포트"),
@@ -100,21 +113,45 @@ internal fun TestCalendarRecordsScreen(
     calendarReloadVersion: Int = 0,
     daySyncTick: Int = 0,
     activeRitualDate: LocalDate? = null,
-    onDayCellPlaced: ((LocalDate, LayoutCoordinates) -> Unit)? = null,
-    onDayCellDisposed: ((LocalDate) -> Unit)? = null,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    onCalendarCellBoundsResolverChanged: (((LocalDate) -> Rect?) -> Unit)? = null,
     onLaunchStampRitual: ((StampRitualRequest) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isDark = LocalDarkTheme.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
     val today = remember(daySyncTick) { LocalDate.now() }
 
-    // Non-snapshot LayoutCoordinates map updated only on layout (onPlaced) -> ZERO scroll-frame overhead!
-    val localCellCoords = remember { mutableMapOf<LocalDate, LayoutCoordinates>() }
-    var localRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // Single grid-container LayoutCoordinates ref -> eliminates ALL 31 per-cell onPlaced callbacks during scroll!
+    val gridCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val gridMonthRef = remember { arrayOfNulls<YearMonth>(1) }
+    val localRootCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val rowSpacingPx = remember(density) { with(density) { 4.dp.toPx() } }
     fun LayoutCoordinates?.liveBounds(): Rect? =
         this?.takeIf { it.isAttached }?.boundsInRoot()?.takeUnless { it.isEmpty }
+
+    fun resolveCellBounds(date: LocalDate): Rect? {
+        val month = gridMonthRef[0] ?: return null
+        if (YearMonth.from(date) != month) return null
+        val gridBounds = gridCoordsRef[0].liveBounds() ?: return null
+        val firstDow = month.atDay(1).dayOfWeek.value % 7
+        val totalSlots = firstDow + month.lengthOfMonth()
+        val rowsCount = ((totalSlots + 6) / 7).coerceAtLeast(1)
+        val slotIndex = firstDow + (date.dayOfMonth - 1)
+        val row = slotIndex / 7
+        val col = slotIndex % 7
+        val cellW = gridBounds.width / 7f
+        val cellH = ((gridBounds.height - rowSpacingPx * (rowsCount - 1)) / rowsCount).coerceAtLeast(1f)
+        val left = gridBounds.left + col * cellW
+        val top = gridBounds.top + row * (cellH + rowSpacingPx)
+        return Rect(left, top, left + cellW, top + cellH)
+    }
+
+    DisposableEffect(onCalendarCellBoundsResolverChanged) {
+        onCalendarCellBoundsResolverChanged?.invoke(::resolveCellBounds)
+        onDispose { }
+    }
 
     var currentMonthStr by rememberSaveable { mutableStateOf(YearMonth.from(initialSelectedDate ?: today).toString()) }
     val viewMonth = remember(currentMonthStr) {
@@ -144,10 +181,18 @@ internal fun TestCalendarRecordsScreen(
     var slamKey by remember { mutableIntStateOf(0) }
     var localRitualRequest by remember { mutableStateOf<StampRitualRequest?>(null) }
 
-    // Pre-warm all stamp character bitmaps off the UI thread so the very first stamp preview is 100% lag-free!
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.Default) {
-            StampCharacterBitmapCache.preload(context, DailyStampPrefs.getSelectedCharacter(context))
+    // Hoist stamp outline bitmap resolution ONCE above the calendar grid (eliminates 42 redundant produceState coroutines!)
+    val selectedStampCharacter = remember(stampRefreshVersion) { DailyStampPrefs.getSelectedCharacter(context) }
+    val sharedOutlineBitmap by produceState(
+        initialValue = StampCharacterBitmapCache.getCachedMonochromeOutline(selectedStampCharacter.id),
+        key1 = context,
+        key2 = selectedStampCharacter.id
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                StampCharacterBitmapCache.preload(context, selectedStampCharacter)
+                StampCharacterBitmapCache.getMonochromeOutline(context, selectedStampCharacter)
+            }
         }
     }
 
@@ -170,8 +215,8 @@ internal fun TestCalendarRecordsScreen(
 
     fun launchRitual(request: StampRitualRequest) {
         val targetDate = request.date
-        val existingBounds = request.sourceCellBounds ?: localCellCoords[targetDate].liveBounds()
-        val root = localRootCoords.liveBounds()
+        val existingBounds = request.sourceCellBounds ?: resolveCellBounds(targetDate)
+        val root = localRootCoordsRef[0].liveBounds()
         val isOnScreen = existingBounds != null &&
             (root == null || (existingBounds.bottom > root.top + 8f && existingBounds.top < root.bottom - 8f))
 
@@ -187,7 +232,7 @@ internal fun TestCalendarRecordsScreen(
                 var resolved: Rect? = null
                 var waited = 0
                 while (waited < 450) {
-                    val candidate = localCellCoords[targetDate].liveBounds()
+                    val candidate = resolveCellBounds(targetDate)
                     if (candidate != null) {
                         resolved = candidate
                         break
@@ -206,6 +251,88 @@ internal fun TestCalendarRecordsScreen(
     }
     var monthBundle by remember { mutableStateOf(initialCachedBundle) }
     var loadingMonth by remember { mutableStateOf(initialCachedBundle == null) }
+
+    // Streak, Shield & Monthly Treasure Chest reward state
+    val calendarRewardFlow by CalendarRewardStore.state.collectAsState()
+    val rewardSnapshot = calendarRewardFlow ?: remember(context) { CalendarRewardStore.getSnapshot(context) }
+    val userRewardFlow by UserRewardStore.rewardState.collectAsState()
+    val userReward = userRewardFlow ?: remember(context) { UserRewardStore.getReward(context) }
+    var chestOpeningRequest by remember { mutableStateOf<ChestOpeningRequest?>(null) }
+
+    LaunchedEffect(monthBundle, today) {
+        val bundle = monthBundle ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            CalendarRewardStore.syncWithAssessments(
+                context = context,
+                assessments = bundle.assessments,
+                today = today
+            )
+        }
+    }
+
+    val monthlyCounter = remember(viewMonth, monthBundle, rewardSnapshot) {
+        val tally = monthBundle?.tally
+        CalendarStreakPolicy.evaluateMonthlyCounter(
+            yearMonth = viewMonth,
+            goldCount = tally?.goldCount ?: 0,
+            silverCount = tally?.silverCount ?: 0,
+            claimedTiers = rewardSnapshot.claimedTiersFor(viewMonth)
+        )
+    }
+
+    val streakSummary = remember(rewardSnapshot, userReward.currentPoints, monthBundle, today) {
+        val mergedTiers = rewardSnapshot.recentDayTiers.toMutableMap()
+        monthBundle?.assessments?.forEach { (date, assessment) ->
+            if (assessment.tier != DailyHealthTier.NO_DATA) {
+                mergedTiers[date] = assessment.tier
+            }
+        }
+        CalendarStreakPolicy.evaluateStreak(
+            dayTiers = mergedTiers,
+            today = today,
+            protectedDates = rewardSnapshot.protectedDates,
+            availableShields = rewardSnapshot.streakShieldCount,
+            availablePoints = userReward.currentPoints,
+            persistedBestStreak = rewardSnapshot.bestStreak,
+            todayProjectedTier = monthBundle?.assessments?.get(today)?.projectedTier
+        )
+    }
+
+    val handleChestClick = remember(viewMonth, monthlyCounter) {
+        { item: com.example.itv.domain.reward.MonthlyChestItemState ->
+            when (item.status) {
+                ChestClaimStatus.UNLOCKED_CLAIMABLE -> {
+                    val claimResult = CalendarRewardStore.claimMonthlyChest(
+                        context = context,
+                        yearMonth = viewMonth,
+                        tier = item.tier,
+                        happyCount = monthlyCounter.happyCount
+                    )
+                    if (claimResult != null) {
+                        chestOpeningRequest = ChestOpeningRequest(
+                            tier = item.tier,
+                            isPreview = false,
+                            claimResult = claimResult
+                        )
+                    }
+                }
+                ChestClaimStatus.CLAIMED -> {
+                    chestOpeningRequest = ChestOpeningRequest(
+                        tier = item.tier,
+                        isPreview = true,
+                        claimResult = null
+                    )
+                }
+                ChestClaimStatus.LOCKED -> {
+                    android.widget.Toast.makeText(
+                        context,
+                        "${item.tier.shortTitle}는 해맑음·웃음 스탬프 ${item.remainingToUnlock}개 더 모으면 열 수 있어요!",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
 
     // Opened-dialog day hourly & app usage report (loaded lazily only when a date popup is opened)
     var dialogDayReport by remember { mutableStateOf<Report?>(null) }
@@ -237,7 +364,7 @@ internal fun TestCalendarRecordsScreen(
                 }
             }
             val nightRep: NightReport? = withContext(Dispatchers.IO) {
-                runCatching { queryNightReport(context, 45) }.getOrNull()
+                runCatching { queryNightReport(context, 45, finalizeActiveWake = true) }.getOrNull()
             }
             monthBundle = CalendarHealthLoader.loadMonth(
                 context = context,
@@ -271,7 +398,10 @@ internal fun TestCalendarRecordsScreen(
                     archived
                 } else {
                     val live = runCatching { context.queryUsageReport(1, target) }.getOrNull()
-                    if (live != null && (live.total > 0.0 || live.values.any { it > 0.0 })) {
+                    val archivedTotal = archived?.total ?: 0.0
+                    val liveTotal = live?.total ?: 0.0
+                    val hasLive = live != null && (liveTotal > 0.0 || live.values.any { it > 0.0 })
+                    if (hasLive && (target == today || archived == null || liveTotal + 1.0 >= archivedTotal)) {
                         runCatching { MonthlyUsageArchiveStore.upsertDayHourlyAndApps(context, target, live) }
                         live
                     } else {
@@ -316,7 +446,7 @@ internal fun TestCalendarRecordsScreen(
                         isMorningAuto = false,
                         isTestPreview = false,
                         character = DailyStampPrefs.getSelectedCharacter(context),
-                        sourceCellBounds = localCellCoords[assessment.date].liveBounds()
+                        sourceCellBounds = resolveCellBounds(assessment.date)
                     )
                 )
             },
@@ -327,7 +457,7 @@ internal fun TestCalendarRecordsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .onPlaced { localRootCoords = it }
+            .onPlaced { localRootCoordsRef[0] = it }
     ) {
     LazyColumn(
         state = listState,
@@ -336,7 +466,7 @@ internal fun TestCalendarRecordsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Header ("건강 사용 캘린더" centered across full width, `?` anchored on far right)
-        item(key = "header_title") {
+        item(key = "header_title", contentType = "header_title") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -350,104 +480,125 @@ internal fun TestCalendarRecordsScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.Center)
                 )
-                Surface(
+                ItvTactileButton(
+                    onClick = { showGradeHelpDialog = true },
                     shape = CircleShape,
-                    color = if (isDark) Color(0xFF28362B) else Color.White,
-                    border = BorderStroke(1.dp, if (isDark) ItvLine.copy(alpha = 0.45f) else ItvLine),
+                    containerColor = if (isDark) Color(0xFF28362B) else Color.White,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 1.6.dp,
+                    shadowOffsetX = 1.dp,
+                    shadowOffsetY = 2.dp,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .clickable { showGradeHelpDialog = true }
+                        .size(34.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("?", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = ItvGreen)
                     }
                 }
             }
         }
 
-        // 2. Calendar Card with 5-Tier Medal / Warning Stamps
-        item(key = "calendar_card") {
-            OutlinedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = RecordContentGreen,
-                    contentColor = CardInk
-                )
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // Month Navigation Header (‹ on far left, Year-Month centered, › on far right)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = {
-                                val prev = viewMonth.minusMonths(1)
-                                currentMonthStr = prev.toString()
-                                selectedDateStr = prev.atEndOfMonth().toString()
-                            },
-                            modifier = Modifier.size(36.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (isDark) Color(0xFF2C392F) else Color.White
-                            )
+        // 2. Calendar Card with Roof-Top Seasonal Accent + Two-Tier Postcard Header + 5-Tier Stamps
+        item(key = "calendar_card", contentType = "calendar_card") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ItvSeasonalRoofTopAccent(modifier = Modifier.padding(horizontal = 4.dp))
+                ItvTactileCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = ItvCardSurface,
+                    contentColor = CardInk,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 2.dp,
+                    shadowOffsetX = 2.dp,
+                    shadowOffsetY = 4.dp
+                ) {
+                    // Top Tier: Seasonal Postcard Banner hosting ‹ Year-Month ›
+                    ItvSeasonalCalendarBanner {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
-                        }
-
-                        Text(
-                            text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = CardInk,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        FilledTonalIconButton(
-                            onClick = {
-                                if (viewMonth < YearMonth.from(today)) {
-                                    val next = viewMonth.plusMonths(1)
-                                    currentMonthStr = next.toString()
-                                    selectedDateStr = if (next == YearMonth.from(today)) {
-                                        today.toString()
-                                    } else {
-                                        next.atDay(1).toString()
-                                    }
+                            val navBtnBg = if (isDark) Color(0xFF2B3B31) else Color.White
+                            ItvTactileButton(
+                                onClick = {
+                                    val prev = viewMonth.minusMonths(1)
+                                    currentMonthStr = prev.toString()
+                                    selectedDateStr = prev.atEndOfMonth().toString()
+                                },
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                containerColor = navBtnBg,
+                                borderColor = ItvInkBorder,
+                                shadowColor = ItvInkShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 1.dp,
+                                shadowOffsetY = 2.dp
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
                                 }
-                            },
-                            enabled = viewMonth < YearMonth.from(today),
-                            modifier = Modifier.size(36.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (isDark) Color(0xFF2C392F) else Color.White,
-                                disabledContainerColor = (if (isDark) Color(0xFF2C392F) else Color.White).copy(alpha = 0.4f)
+                            }
+
+                            Text(
+                                text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CardInk,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
                             )
-                        ) {
-                            Text("›", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
+
+                            val canGoNext = viewMonth < YearMonth.from(today)
+                            ItvTactileButton(
+                                onClick = {
+                                    if (canGoNext) {
+                                        val next = viewMonth.plusMonths(1)
+                                        currentMonthStr = next.toString()
+                                        selectedDateStr = if (next == YearMonth.from(today)) {
+                                            today.toString()
+                                        } else {
+                                            next.atDay(1).toString()
+                                        }
+                                    }
+                                },
+                                enabled = canGoNext,
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                containerColor = if (canGoNext) navBtnBg else navBtnBg.copy(alpha = 0.45f),
+                                borderColor = if (canGoNext) ItvInkBorder else ItvLine,
+                                shadowColor = ItvInkShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 1.dp,
+                                shadowOffsetY = 2.dp
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "›",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (canGoNext) CardInk else CardSubInk.copy(alpha = 0.45f)
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    // Compact 5-Puppy Ink Stamp Legend
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isDark) Color(0xFF1A231C) else Color.White.copy(alpha = 0.7f))
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    // Bottom Tier: Crisp Pure-White Calendar Grid for 100% Stamp & Date Contrast
+                    Column(
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        LegendStampItem(DailyHealthTier.GOLD, "해맑")
-                        LegendStampItem(DailyHealthTier.SILVER, "웃음")
-                        LegendStampItem(DailyHealthTier.BRONZE, "슬픔")
-                        LegendStampItem(DailyHealthTier.WARNING, "화남")
-                        LegendStampItem(DailyHealthTier.CRITICAL, "아픔")
-                        LegendStampItem(DailyHealthTier.IN_PROGRESS, "진행")
-                    }
+
+                    // Inline Monthly Treasure Chest Progress Bar (replaces 6-tier text legend)
+                    InlineMonthlyTreasureProgressBar(
+                        counter = monthlyCounter,
+                        preloadedOutlineBitmap = sharedOutlineBitmap,
+                        onChestClick = handleChestClick
+                    )
 
                     // Weekdays Row
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -488,10 +639,43 @@ internal fun TestCalendarRecordsScreen(
                     } else {
                         val totalSlots = firstDayOfWeek + daysInMonth
                         val rowsCount = (totalSlots + 6) / 7
+                        gridMonthRef[0] = viewMonth
 
-                        // Hardware-cached layer prevents re-recording 31 Canvas stamps on every scroll frame
+                        // Single stable click handler shared by all 31 day cells so tapping only recomposes affected cells
+                        val onCalendarDayClick = remember(viewMonth, monthBundle, stampedDates, today, selectedStampCharacter) {
+                            { dayNum: Int ->
+                                val date = viewMonth.atDay(dayNum)
+                                val assessment = monthBundle?.assessments?.get(date)
+                                val tier = assessment?.tier ?: DailyHealthTier.NO_DATA
+                                val isYesterdayPending = date == today.minusDays(1) &&
+                                    tier != DailyHealthTier.NO_DATA &&
+                                    tier != DailyHealthTier.IN_PROGRESS &&
+                                    date.toString() !in stampedDates
+                                selectedDateStr = date.toString()
+                                if (isYesterdayPending && assessment != null) {
+                                    launchRitual(
+                                        StampRitualRequest(
+                                            date = date,
+                                            tier = assessment.tier,
+                                            score = assessment.score,
+                                            headline = assessment.headline,
+                                            isMorningAuto = false,
+                                            isTestPreview = false,
+                                            character = selectedStampCharacter,
+                                            sourceCellBounds = resolveCellBounds(date)
+                                        )
+                                    )
+                                } else {
+                                    detailDialogDate = date
+                                }
+                            }
+                        }
+
+                        // ONE single onPlaced on the 7xN grid container (zero per-cell onPlaced callbacks during scroll!)
                         Column(
-                            modifier = Modifier.graphicsLayer(),
+                            modifier = Modifier.onPlaced { coords ->
+                                gridCoordsRef[0] = coords
+                            },
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             for (rowIndex in 0 until rowsCount) {
@@ -512,13 +696,6 @@ internal fun TestCalendarRecordsScreen(
                                                 tier != DailyHealthTier.IN_PROGRESS &&
                                                 date.toString() !in stampedDates
 
-                                            DisposableEffect(date) {
-                                                onDispose {
-                                                    localCellCoords.remove(date)
-                                                    onDayCellDisposed?.invoke(date)
-                                                }
-                                            }
-
                                             CalendarStampCell(
                                                 day = dayNum,
                                                 dayOfWeek = date.dayOfWeek,
@@ -527,32 +704,11 @@ internal fun TestCalendarRecordsScreen(
                                                 isToday = date == today,
                                                 isSelected = date == selectedDate,
                                                 isPendingStamp = isYesterdayPendingStamp,
+                                                isShieldProtected = date in rewardSnapshot.protectedDates,
                                                 isLiftedForRitual = activeRitualDate == date || localRitualRequest?.date == date,
-                                                onClick = {
-                                                    selectedDateStr = date.toString()
-                                                    if (isYesterdayPendingStamp && assessment != null) {
-                                                        launchRitual(
-                                                            StampRitualRequest(
-                                                                date = date,
-                                                                tier = assessment.tier,
-                                                                score = assessment.score,
-                                                                headline = assessment.headline,
-                                                                isMorningAuto = false,
-                                                                isTestPreview = false,
-                                                                character = DailyStampPrefs.getSelectedCharacter(context),
-                                                                sourceCellBounds = localCellCoords[date].liveBounds()
-                                                            )
-                                                        )
-                                                    } else {
-                                                        detailDialogDate = date
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .onPlaced { coords ->
-                                                        localCellCoords[date] = coords
-                                                        onDayCellPlaced?.invoke(date, coords)
-                                                    }
+                                                preloadedOutlineBitmap = sharedOutlineBitmap,
+                                                onDayClick = onCalendarDayClick,
+                                                modifier = Modifier.weight(1f)
                                             )
                                         } else {
                                             Spacer(Modifier.weight(1f))
@@ -572,7 +728,7 @@ internal fun TestCalendarRecordsScreen(
                         yesterday.toString() !in stampedDates
 
                     if (showYesterdayStampBtn) {
-                        Button(
+                        ItvTactileButton(
                             onClick = {
                                 selectedDateStr = yesterday.toString()
                                 launchRitual(
@@ -584,67 +740,75 @@ internal fun TestCalendarRecordsScreen(
                                         isMorningAuto = false,
                                         isTestPreview = false,
                                         character = DailyStampPrefs.getSelectedCharacter(context),
-                                        sourceCellBounds = localCellCoords[yesterday].liveBounds()
+                                        sourceCellBounds = resolveCellBounds(yesterday)
                                     )
                                 )
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
+                            shape = RoundedCornerShape(14.dp),
+                            containerColor = ItvGreen,
+                            contentColor = Color.White,
+                            borderColor = ItvInkBorder,
+                            shadowColor = ItvInkShadow,
+                            borderWidth = 1.8.dp,
+                            shadowOffsetX = 1.5.dp,
+                            shadowOffsetY = 3.5.dp
                         ) {
-                            Text(
-                                text = "🐾 어제(${yesterday.monthValue}/${yesterday.dayOfMonth}) 강아지 도장 쾅! 찍기",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp, horizontal = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "🐾 어제(${yesterday.monthValue}/${yesterday.dayOfMonth}) 강아지 도장 쾅! 찍기",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
 
                     // Monthly Stamp Tally Strip
                     monthBundle?.tally?.let { tally ->
-                        MonthlyStampTallyStrip(tally = tally)
+                        MonthlyStampTallyStrip(
+                            tally = tally,
+                            preloadedOutlineBitmap = sharedOutlineBitmap
+                        )
                     }
-
-                    // Stamp Motion Test Bar (5 expressions) so user can preview every tier's slam + reaction!
-                    StampMotionTestBar(
-                        onTestTier = { testTier ->
-                            val previewDate = if (YearMonth.from(selectedDate) == viewMonth) {
-                                selectedDate
-                            } else {
-                                viewMonth.atDay(1)
-                            }
-                            val (sampleScore, sampleHeadline) = when (testTier) {
-                                DailyHealthTier.GOLD -> 90 to "취침 전 스마트폰 절제와 숏폼 탈출이 모두 완벽한 날이었어요!"
-                                DailyHealthTier.SILVER -> 78 to "전반적으로 건강한 디지털 리듬을 잘 유지했어요."
-                                DailyHealthTier.BRONZE -> 68 to "조금 아쉽지만 괜찮아요. 내일은 취침 전 조금만 일찍 내려놔요."
-                                DailyHealthTier.WARNING -> 56 to "숏폼 연속 시청과 늦은 사용이 겹쳤어요. 잠시 쉬어갈 타이밍이에요!"
-                                else -> 42 to "야간 과사용과 숏폼 몰입이 심했어요. 오늘 밤은 꼭 푹 쉬어주세요!"
-                            }
-                            launchRitual(
-                                StampRitualRequest(
-                                    date = previewDate,
-                                    tier = testTier,
-                                    score = sampleScore,
-                                    headline = sampleHeadline,
-                                    isMorningAuto = false,
-                                    isTestPreview = true,
-                                    character = DailyStampPrefs.getSelectedCharacter(context),
-                                    sourceCellBounds = localCellCoords[previewDate].liveBounds()
-                                )
-                            )
-                        }
-                    )
+                    }
                 }
             }
         }
+
+        // 3. Health Stamp Streak + Automatic Shield/Point Protection Card
+        item(key = "health_stamp_streak_card", contentType = "health_stamp_streak_card") {
+            HealthStampStreakCard(
+                streakSummary = streakSummary,
+                shieldCount = rewardSnapshot.streakShieldCount,
+                currentPoints = userReward.currentPoints,
+                lastAutoProtectedDate = rewardSnapshot.lastAutoProtectedDate,
+                lastAutoProtectionSource = rewardSnapshot.lastAutoProtectionSource
+            )
+        }
+    }
+
+    // Monthly Treasure Chest Opening Overlay (Puppy brings unique Bronze/Silver/Gold key in mouth!)
+    chestOpeningRequest?.let { req ->
+        MonthlyChestOpeningOverlay(
+            request = req,
+            character = selectedStampCharacter,
+            onDismiss = { chestOpeningRequest = null }
+        )
     }
 
     // Fallback local ritual overlay if hosted outside ItvMainScreen
     localRitualRequest?.let { req ->
         DailyStampRitualOverlay(
             request = req,
-            overlayRootBounds = localRootCoords.liveBounds(),
-            resolveCellBounds = { date -> localCellCoords[date].liveBounds() },
+            overlayRootBounds = localRootCoordsRef[0].liveBounds(),
+            resolveCellBounds = ::resolveCellBounds,
             onStampCommitted = {
                 if (!req.isTestPreview) {
                     markDateStamped(req.date)
@@ -662,22 +826,25 @@ internal fun TestCalendarRecordsScreen(
 }
 
 @Composable
-private fun StampMotionTestBar(
+internal fun StampMotionTestBar(
+    preloadedOutlineBitmap: ImageBitmap?,
     onTestTier: (DailyHealthTier) -> Unit
 ) {
     val isDark = LocalDarkTheme.current
-    val testTiers = listOf(
-        DailyHealthTier.GOLD,
-        DailyHealthTier.SILVER,
-        DailyHealthTier.BRONZE,
-        DailyHealthTier.WARNING,
-        DailyHealthTier.CRITICAL
-    )
+    val testTiers = remember {
+        listOf(
+            DailyHealthTier.GOLD,
+            DailyHealthTier.SILVER,
+            DailyHealthTier.BRONZE,
+            DailyHealthTier.WARNING,
+            DailyHealthTier.CRITICAL
+        )
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = if (isDark) Color(0xFF1B241D) else Color.White.copy(alpha = 0.85f),
-        border = BorderStroke(0.8.dp, if (isDark) ItvLine.copy(alpha = 0.4f) else ItvLine)
+        color = ItvInsetSurface,
+        border = BorderStroke(0.9.dp, ItvLine.copy(alpha = if (isDark) 0.55f else 0.75f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -718,7 +885,11 @@ private fun StampMotionTestBar(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            DailyHealthStampBadge(tier = tier, size = 26.dp)
+                            DailyHealthStampBadge(
+                                tier = tier,
+                                size = 26.dp,
+                                preloadedOutlineBitmap = preloadedOutlineBitmap
+                            )
                             Text(
                                 text = tier.label,
                                 fontSize = 10.sp,
@@ -734,16 +905,8 @@ private fun StampMotionTestBar(
     }
 }
 
-@Composable
-private fun LegendStampItem(tier: DailyHealthTier, label: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        DailyHealthStampBadge(tier = tier, size = 19.dp)
-        Text(text = label, fontSize = 10.sp, color = CardSubInk, fontWeight = FontWeight.Medium)
-    }
-}
+
+private val CalendarCellShape = RoundedCornerShape(10.dp)
 
 @Composable
 private fun CalendarStampCell(
@@ -754,15 +917,17 @@ private fun CalendarStampCell(
     isToday: Boolean,
     isSelected: Boolean,
     isPendingStamp: Boolean,
+    isShieldProtected: Boolean = false,
     isLiftedForRitual: Boolean = false,
-    onClick: () -> Unit,
+    preloadedOutlineBitmap: ImageBitmap? = null,
+    onDayClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalDarkTheme.current
 
     val cellBackground = when {
         isSelected -> ItvGreen
-        hasData -> if (isDark) Color(0xFF28362B) else Color.White
+        hasData -> if (isDark) Color(0xFF26352C) else Color(0xFFF8F5EF)
         else -> Color.Transparent
     }
 
@@ -773,37 +938,40 @@ private fun CalendarStampCell(
             DayOfWeek.SATURDAY -> Color(0xFF1E88E5)
             else -> CardInk
         }
-        else -> CardSubInk.copy(alpha = 0.28f)
+        else -> CardSubInk.copy(alpha = 0.34f)
     }
 
-    val border = when {
-        isSelected -> BorderStroke(1.6.dp, ItvGreen)
-        isPendingStamp -> BorderStroke(1.6.dp, Color(0xFFF59E0B))
-        isToday -> BorderStroke(1.5.dp, ItvGreen)
-        hasData -> BorderStroke(0.6.dp, if (isDark) ItvLine.copy(alpha = 0.35f) else ItvLine.copy(alpha = 0.6f))
-        else -> null
+    val borderWidth = when {
+        isSelected -> 1.6.dp
+        isPendingStamp -> 1.6.dp
+        isToday -> 1.5.dp
+        isShieldProtected -> 1.2.dp
+        hasData -> 0.9.dp
+        else -> 0.dp
+    }
+    val borderColor = when {
+        isSelected -> ItvGreen
+        isPendingStamp -> Color(0xFFF59E0B)
+        isToday -> ItvGreen
+        isShieldProtected -> Color(0xFF3DA9BF)
+        hasData -> if (isDark) Color(0xFF40594A) else Color(0xFFD6CEC0)
+        else -> Color.Transparent
     }
 
     // Subtle organic rubber-stamp tilt (-5° to +5°) deterministic per day
     val tilt = remember(day) { ((day * 7) % 11 - 5).toFloat() }
 
-    Surface(
+    Box(
         modifier = modifier
             .padding(1.dp)
-            .height(66.dp)
-            .graphicsLayer { alpha = if (isLiftedForRitual) 0.16f else 1f }
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
-        color = cellBackground,
-        border = border,
-        shadowElevation = if (isSelected) 2.dp else 0.dp
+            .height(68.dp)
+            .then(if (isLiftedForRitual) Modifier.graphicsLayer { alpha = 0.16f } else Modifier)
+            .clip(CalendarCellShape)
+            .then(if (cellBackground != Color.Transparent) Modifier.background(cellBackground) else Modifier)
+            .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, CalendarCellShape) else Modifier)
+            .clickable { onDayClick(day) }
+            .padding(horizontal = 1.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 1.dp)
-        ) {
             Text(
                 text = day.toString(),
                 fontSize = 10.sp,
@@ -816,10 +984,20 @@ private fun CalendarStampCell(
                     .align(Alignment.TopCenter)
                     .padding(top = 2.dp)
             )
+            if (isShieldProtected) {
+                Text(
+                    text = "🛡️",
+                    fontSize = 8.5.sp,
+                    lineHeight = 9.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 1.dp, end = 1.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 3.dp),
+                    .padding(bottom = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -833,28 +1011,31 @@ private fun CalendarStampCell(
                     hasData -> {
                         DailyHealthStampBadge(
                             tier = tier,
-                            size = 39.dp,
+                            size = 41.dp,
                             onSelectedSurface = isSelected,
-                            tiltDegrees = tilt
+                            tiltDegrees = tilt,
+                            preloadedOutlineBitmap = preloadedOutlineBitmap
                         )
                     }
                     else -> {
-                        Spacer(Modifier.height(39.dp))
+                        Spacer(Modifier.height(41.dp))
                     }
                 }
             }
         }
     }
-}
 
 @Composable
-private fun MonthlyStampTallyStrip(tally: MonthlyHealthTally) {
+private fun MonthlyStampTallyStrip(
+    tally: MonthlyHealthTally,
+    preloadedOutlineBitmap: ImageBitmap? = null
+) {
     val isDark = LocalDarkTheme.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = if (isDark) Color(0xFF1B241D) else Color.White.copy(alpha = 0.85f),
-        border = BorderStroke(0.8.dp, if (isDark) ItvLine.copy(alpha = 0.4f) else ItvLine)
+        color = ItvInsetSurface,
+        border = BorderStroke(0.9.dp, ItvLine.copy(alpha = if (isDark) 0.55f else 0.75f))
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -889,23 +1070,31 @@ private fun MonthlyStampTallyStrip(tally: MonthlyHealthTally) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TallyPill(DailyHealthTier.GOLD, tally.goldCount)
-                TallyPill(DailyHealthTier.SILVER, tally.silverCount)
-                TallyPill(DailyHealthTier.BRONZE, tally.bronzeCount)
-                TallyPill(DailyHealthTier.WARNING, tally.warningCount)
-                TallyPill(DailyHealthTier.CRITICAL, tally.criticalCount)
+                TallyPill(DailyHealthTier.GOLD, tally.goldCount, preloadedOutlineBitmap)
+                TallyPill(DailyHealthTier.SILVER, tally.silverCount, preloadedOutlineBitmap)
+                TallyPill(DailyHealthTier.BRONZE, tally.bronzeCount, preloadedOutlineBitmap)
+                TallyPill(DailyHealthTier.WARNING, tally.warningCount, preloadedOutlineBitmap)
+                TallyPill(DailyHealthTier.CRITICAL, tally.criticalCount, preloadedOutlineBitmap)
             }
         }
     }
 }
 
 @Composable
-private fun TallyPill(tier: DailyHealthTier, count: Int) {
+private fun TallyPill(
+    tier: DailyHealthTier,
+    count: Int,
+    preloadedOutlineBitmap: ImageBitmap? = null
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        DailyHealthStampBadge(tier = tier, size = 18.dp)
+        DailyHealthStampBadge(
+            tier = tier,
+            size = 18.dp,
+            preloadedOutlineBitmap = preloadedOutlineBitmap
+        )
         Text(
             text = "${count}일",
             fontSize = 11.sp,
@@ -931,11 +1120,15 @@ private fun DailyHealthVerdictBanner(
         else -> if (isDark) Color(0xFF1E2822) else Color.White
     }
 
-    Surface(
+    ItvTactileCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = bannerBg,
-        border = BorderStroke(1.2.dp, accentColor.copy(alpha = if (isDark) 0.45f else 0.35f))
+        shape = RoundedCornerShape(20.dp),
+        containerColor = bannerBg,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 1.8.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.5.dp
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
@@ -1287,7 +1480,7 @@ private fun FourAxesBreakdownCard(axes: List<HealthAxisScore>) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isDark) Color(0xFF172019) else Color(0xFFF8FBF8),
+                    color = if (isDark) Color(0xFF172019) else Color(0xFFF7F4EE),
                     border = BorderStroke(
                         0.9.dp,
                         if (isDark) ItvLine.copy(alpha = 0.4f) else ItvLine.copy(alpha = 0.85f)
@@ -1315,7 +1508,7 @@ private fun FourAxesBreakdownCard(axes: List<HealthAxisScore>) {
                                 if (axis.available) {
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = if (isDark) Color(0xFF243127) else Color(0xFFECF3ED)
+                                        color = if (isDark) Color(0xFF243127) else Color(0xFFEFEAE0)
                                     ) {
                                         Text(
                                             text = "비중 ${axis.weightPercent}%",
@@ -1429,14 +1622,17 @@ private fun CalendarDayDetailDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
+        ItvTactileCard(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .heightIn(max = 680.dp),
             shape = RoundedCornerShape(24.dp),
-            color = if (isDark) Color(0xFF161F18) else Color(0xFFF6FAF6),
-            border = BorderStroke(1.dp, if (isDark) ItvLine.copy(alpha = 0.5f) else ItvLine),
-            shadowElevation = 14.dp
+            containerColor = if (isDark) Color(0xFF0E1410) else Color(0xFFEAE4DA),
+            borderColor = ItvInkBorder,
+            shadowColor = ItvInkShadow,
+            borderWidth = 2.dp,
+            shadowOffsetX = 2.5.dp,
+            shadowOffsetY = 5.dp
         ) {
             Column(
                 modifier = Modifier
@@ -1624,14 +1820,18 @@ private fun InteractiveHourlyDistributionCard(
     val isDark = LocalDarkTheme.current
     val hourlyValues = dayReport?.values ?: List(24) { 0.0 }
     val axisMax = 60.0
-    val gridColor = if (isDark) Color(0xFF2E3B31) else Color(0xFFE5ECE6)
-    val selectionBg = ItvGreen.copy(alpha = if (isDark) 0.22f else 0.12f)
+    val gridColor = if (isDark) Color(0xFF33473A) else Color(0xFFD9D0C3)
+    val selectionBg = ItvGreen.copy(alpha = if (isDark) 0.24f else 0.14f)
 
-    Surface(
+    ItvTactileCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = if (isDark) Color(0xFF1E2822) else Color.White,
-        border = BorderStroke(1.dp, if (isDark) ItvLine.copy(alpha = 0.4f) else ItvLine)
+        shape = RoundedCornerShape(18.dp),
+        containerColor = ItvCardSurface,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
@@ -1746,7 +1946,7 @@ private fun InteractiveHourlyDistributionCard(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    color = if (isDark) Color(0xFF172019) else Color(0xFFF4F8F4),
+                    color = if (isDark) Color(0xFF172019) else Color(0xFFF6F2EA),
                     border = BorderStroke(0.8.dp, ItvGreen.copy(alpha = 0.35f))
                 ) {
                     Column(
@@ -1894,7 +2094,7 @@ private fun AppUsageRowItem(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = if (isDark) Color(0xFF172019) else Color(0xFFF8FBF8),
+        color = if (isDark) Color(0xFF172019) else Color(0xFFF7F4EE),
         border = BorderStroke(
             0.8.dp,
             if (isDark) ItvLine.copy(alpha = 0.35f) else ItvLine.copy(alpha = 0.75f)
@@ -2035,7 +2235,7 @@ private fun HealthStampHelpDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("• 수면·취침 절제 (40%): 취침 전 1시간 화면 절제 & 평소 수면 리듬 유지", fontSize = 12.sp)
+                    Text("• 수면·취침 절제 (40%): 권장 취침 전 2시간 점증 가중 절제 & 수면 리듬 유지", fontSize = 12.sp)
                     Text("• 숏폼 탈출·속도 (30%): 짧은 세션 탈출 & 무의식 고속 스와이프 방지", fontSize = 12.sp)
                     Text("• 세션 건강도 (20%): 멍하니 장시간 연속 사용 방지 & 목적성 활용", fontSize = 12.sp)
                     Text("• 생활 리듬 균형 (10%): 평일·휴일 패턴에 맞춘 균형 있는 사용", fontSize = 12.sp)

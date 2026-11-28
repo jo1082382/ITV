@@ -8,8 +8,9 @@ class JevPolicyTest {
         JevContext("session",JevSettings.INSTAGRAM,ms,ms,returns,600,bedtime,0)
     @Test fun probabilityBoundaryAndNonFiniteValues() {
         val settings=JevSettings()
-        assertTrue(JevCandidatePolicy.passes(0.8,settings))
-        assertFalse(JevCandidatePolicy.passes(0.799999,settings))
+        assertEquals(0.75, settings.probabilityThreshold, 0.0001)
+        assertTrue(JevCandidatePolicy.passes(0.75,settings))
+        assertFalse(JevCandidatePolicy.passes(0.749999,settings))
         assertFalse(JevCandidatePolicy.passes(Double.NaN,settings))
         assertFalse(JevCandidatePolicy.passes(Double.POSITIVE_INFINITY,settings))
     }
@@ -165,14 +166,16 @@ class JevPolicyTest {
         assertTrue(JevCandidatePolicy.reasons(overheated, disabledSettings).isEmpty())
     }
 
-    @Test fun continuousFatigueAndInterventionResistanceAdjustment() {
+    @Test fun continuousFatigueAndContentSwitchAdjustment() {
         val s = JevSettings(probabilityThreshold = 0.80, personalizedEnabled = true)
         val base = context(ms = 600_000L) // 10 min continuous
 
-        // 1. 10분 연속 시청: 피로도 보정 없음 (0%p)
+        // 1. 10분 연속 시청, 전환/스와이프 없음: 보정 없음 (0%p)
         val adj10 = JevCandidatePolicy.computeThresholdAdjustment(s, base)
         assertEquals(0.0, adj10.fatigueDelta, 0.001)
-        assertEquals(0.0, adj10.resistanceDelta, 0.001)
+        assertEquals(0.0, adj10.longformSwitchDelta, 0.001)
+        assertEquals(0.0, adj10.shortformSwipeCountDelta, 0.001)
+        assertEquals(0.0, adj10.contentSwitchDelta, 0.001)
 
         // 2. 30분 연속 시청: 피로도 -2%p
         val base30 = base.copy(continuousMs = 1800_000L)
@@ -185,36 +188,36 @@ class JevPolicyTest {
         val adj45 = JevCandidatePolicy.computeThresholdAdjustment(s, base45)
         assertEquals(-0.04, adj45.fatigueDelta, 0.001)
 
-        // 4. 직전 개입에서 '나중에' 선택 후 계속 시청: 저항 -5%p
-        val resistedLater = base.copy(
-            lastInterventionOutcome = "LATER",
-            postInterventionActivity = true,
-            resistanceStreak = 1
-        )
-        val adjResisted = JevCandidatePolicy.computeThresholdAdjustment(s, resistedLater)
-        assertEquals(-0.05, adjResisted.resistanceDelta, 0.001)
-        assertTrue("INTERVENTION_RESISTANCE" in JevCandidatePolicy.reasons(resistedLater, s))
+        // 4. 유튜브 롱폼 영상 전환 횟수: 1회 0%p, 3회 -5%p, 5회 이상 -10%p
+        assertEquals(0.0, JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(consecutiveLongformChainCount = 1)).longformSwitchDelta, 0.001)
+        val lf3 = base.copy(consecutiveLongformChainCount = 3)
+        val adjLf3 = JevCandidatePolicy.computeThresholdAdjustment(s, lf3)
+        assertEquals(-0.05, adjLf3.longformSwitchDelta, 0.001)
+        assertEquals(-0.05, adjLf3.contentSwitchDelta, 0.001)
+        assertTrue("LONGFORM_BINGE_CHAIN" in JevCandidatePolicy.reasons(lf3, s))
+        val lf5 = base.copy(consecutiveLongformChainCount = 5)
+        assertEquals(-0.10, JevCandidatePolicy.computeThresholdAdjustment(s, lf5).contentSwitchDelta, 0.001)
 
-        // 5. 직전 개입에서 '무응답' 무시 후 스와이프 등 시청 지속: 저항 -6%p
-        val ignoredNoResponse = base.copy(
-            lastInterventionOutcome = "NO_RESPONSE",
-            postInterventionActivity = true,
-            resistanceStreak = 1
-        )
-        val adjIgnored = JevCandidatePolicy.computeThresholdAdjustment(s, ignoredNoResponse)
-        assertEquals(-0.06, adjIgnored.resistanceDelta, 0.001)
+        // 5. 숏폼 누적 스와이프 수: 10회 0%p, 30회 -5%p, 50회 이상 -10%p
+        assertEquals(0.0, JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(shortformSwipeCount = 10)).shortformSwipeCountDelta, 0.001)
+        val sf30 = base.copy(shortformSwipeCount = 30)
+        val adjSf30 = JevCandidatePolicy.computeThresholdAdjustment(s, sf30)
+        assertEquals(-0.05, adjSf30.shortformSwipeCountDelta, 0.001)
+        assertEquals(-0.05, adjSf30.contentSwitchDelta, 0.001)
+        assertTrue("SHORTFORM_SWIPE_COUNT" in JevCandidatePolicy.reasons(sf30, s))
+        val sf50 = base.copy(shortformSwipeCount = 50)
+        assertEquals(-0.10, JevCandidatePolicy.computeThresholdAdjustment(s, sf50).contentSwitchDelta, 0.001)
 
-        // 6. 30분 연속 시청 + 나중에 연속 2회 미룸: 피로(-2%p) + 저항(-8%p) = -10%p 보정 (0.80 -> 0.70)
+        // 6. 30분 연속 시청(-2%p) + 롱폼 3회 전환(-5%p) + 숏폼 20회(-2.5%p) -> contentSwitch -7.5%p, 총 -9.5%p (0.80 -> 0.705)
         val combined = base.copy(
             continuousMs = 1800_000L,
-            lastInterventionOutcome = "LATER",
-            postInterventionActivity = true,
-            resistanceStreak = 2
+            consecutiveLongformChainCount = 3,
+            shortformSwipeCount = 20
         )
         val adjCombined = JevCandidatePolicy.computeThresholdAdjustment(s, combined)
         assertEquals(-0.02, adjCombined.fatigueDelta, 0.001)
-        assertEquals(-0.08, adjCombined.resistanceDelta, 0.001)
-        assertEquals(0.70, adjCombined.effectiveThreshold, 0.001)
+        assertEquals(-0.075, adjCombined.contentSwitchDelta, 0.001)
+        assertEquals(0.705, adjCombined.effectiveThreshold, 0.001)
     }
     @Test fun bedtimeEnvironmentThresholdAdjustment() {
         val s = JevSettings(probabilityThreshold = 0.50, personalizedEnabled = true)
@@ -255,8 +258,20 @@ class JevPolicyTest {
         assertTrue("2~3 hours before bedtime in dark room lowers threshold", earlyDarkAdj.bedtimeDelta <= -0.10)
         assertTrue("PRE_BEDTIME_DARK_USAGE reason candidate triggered", "PRE_BEDTIME_DARK_USAGE" in JevCandidatePolicy.reasons(earlyDarkBedtime, s))
 
+        // 3b. Just before bedtime (-45 min), pitch dark (0 lx) and dim screen (40/255)
+        // -> Pre-bedtime dark protection remains up to -15%p
+        val preBedtimeDark = base.copy(
+            bedtimeDistanceMinutes = -45,
+            ambientLux = 0f,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
+        val preBedtimeAdj = JevCandidatePolicy.computeThresholdAdjustment(s, preBedtimeDark)
+        assertEquals(-0.15, preBedtimeAdj.bedtimeDelta, 0.001)
+        assertEquals(0.35, preBedtimeAdj.effectiveThreshold, 0.001)
+
         // 4. Past bedtime (+30 min), pitch dark (0 lx) and dim screen (40/255)
-        // -> Maximum bedtime protection (-15%p)
+        // -> Strengthened post-bedtime dark protection (-30%p)
         val midnightDark = base.copy(
             bedtimeDistanceMinutes = 30,
             ambientLux = 0f,
@@ -264,8 +279,14 @@ class JevPolicyTest {
             isNearOrOccluded = false
         )
         val midnightAdj = JevCandidatePolicy.computeThresholdAdjustment(s, midnightDark)
-        assertEquals(-0.15, midnightAdj.bedtimeDelta, 0.001)
-        assertEquals(0.35, midnightAdj.effectiveThreshold, 0.001)
+        assertEquals(-0.30, midnightAdj.bedtimeDelta, 0.001)
+        assertEquals(0.20, midnightAdj.effectiveThreshold, 0.001)
+
+        // 4b. Default 75% base threshold in post-bedtime dark room (+30 min) -> 45% effective threshold
+        val defaultSettings = JevSettings(personalizedEnabled = true)
+        val defaultMidnightAdj = JevCandidatePolicy.computeThresholdAdjustment(defaultSettings, midnightDark)
+        assertEquals(0.45, defaultMidnightAdj.effectiveThreshold, 0.001)
+        assertTrue(JevCandidatePolicy.thresholdBreakdown(defaultSettings, midnightDark).contains("취침경과암실"))
 
         // 5. Broad daytime afternoon (-500 min), outdoors/bright room (400 lx, screen 220)
         // -> Full daytime relaxation (+15%p)
@@ -278,6 +299,67 @@ class JevPolicyTest {
         val daytimeAdj = JevCandidatePolicy.computeThresholdAdjustment(s, daytimeActive)
         assertEquals(0.15, daytimeAdj.bedtimeDelta, 0.001)
         assertEquals(0.65, daytimeAdj.effectiveThreshold, 0.001)
+
+        // 6. 권장 취침 시간대(예: 22:00~23:00, range=60m) 기반 점증 개입 확률 조정:
+        //    -90분(2~1시간 전) < -30분(1~0시간 전) < +30분(권장 구간 내) < +90분(권장 종료 경과) 순으로 더 민감(더 음수)해야 함
+        val recOuterDark = base.copy(
+            recommendedBedtimeDistanceMinutes = -90,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 2f,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
+        val recInnerDark = base.copy(
+            recommendedBedtimeDistanceMinutes = -30,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 2f,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
+        val recInsideDark = base.copy(
+            recommendedBedtimeDistanceMinutes = 30,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 2f,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
+        val recPastEndDark = base.copy(
+            recommendedBedtimeDistanceMinutes = 90,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 2f,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
+        val dOuter = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recOuterDark)
+        val dInner = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recInnerDark)
+        val dInside = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recInsideDark)
+        val dPastEnd = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recPastEndDark)
+
+        assertTrue("2~1h before rec bedtime should lower threshold ($dOuter)", dOuter < -0.04)
+        assertTrue("1~0h before rec bedtime ($dInner) should lower threshold more than 2~1h before ($dOuter)", dInner < dOuter)
+        assertTrue("Inside rec bedtime range ($dInside) should lower threshold more than pre-bedtime ($dInner)", dInside < dInner)
+        assertTrue("Past rec bedtime end ($dPastEnd) should reach max protection (-0.30)", dPastEnd <= -0.295)
+        assertTrue(JevCandidatePolicy.thresholdBreakdown(s, recPastEndDark).contains("권장취침경과암실"))
+
+        // 7. 일반 실내 조명(30 lx)에서도 권장 취침 전 2시간/구간/경과에 따라 완만하게 기준 확률이 내려가야 함
+        val recInnerIndoor = base.copy(
+            recommendedBedtimeDistanceMinutes = -30,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 30f,
+            screenBrightness = 120,
+            isNearOrOccluded = false
+        )
+        val recPastEndIndoor = base.copy(
+            recommendedBedtimeDistanceMinutes = 90,
+            recommendedBedtimeRangeMinutes = 60,
+            ambientLux = 30f,
+            screenBrightness = 120,
+            isNearOrOccluded = false
+        )
+        val indoorInnerDelta = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recInnerIndoor)
+        val indoorPastDelta = JevCandidatePolicy.computeBedtimeEnvironmentDelta(recPastEndIndoor)
+        assertTrue("Indoor 1h before rec bedtime should gently lower threshold ($indoorInnerDelta)", indoorInnerDelta < -0.03)
+        assertTrue("Indoor past rec bedtime ($indoorPastDelta) should lower threshold more than before ($indoorInnerDelta)", indoorPastDelta < indoorInnerDelta)
     }
     @Test fun resetSessionClearsAccumulatedTotalsAndStartsFreshSession() {
         var seq=0
@@ -382,29 +464,30 @@ class JevPolicyTest {
             ambientLux = 5f,
             screenBrightness = 20,
             bedtimeDistanceMinutes = 10,
-            lastInterventionOutcome = "LATER",
-            postInterventionActivity = true,
-            resistanceStreak = 2
+            consecutiveLongformChainCount = 3,
+            shortformSwipeCount = 20
         )
 
         // 1. Threshold adjustments
         val adj = JevCandidatePolicy.computeThresholdAdjustment(s, ctxAll)
         // 세션 과몰입 적용 (1.3배 -> -0.06)
         assertTrue(adj.sessionDelta < 0.0)
-        // 스와이프 과열은 전체 모드에서 반드시 0.0%p
+        // 스와이프 과열(SPM)은 전체 모드에서 0.0%p
         assertEquals(0.0, adj.swipeDelta, 0.001)
         // 취침 전 암실 적용 (-15%p 부근)
         assertTrue(adj.bedtimeDelta < 0.0)
         // 연속 시청 피로도 적용 (15분 등가 도달 -> 0%p ~ -2%p)
         assertTrue(adj.fatigueDelta <= 0.0)
-        // 직전 개입 저항 적용 (2회 LATER -> -0.08)
-        assertEquals(-0.08, adj.resistanceDelta, 0.001)
+        // 유튜브 롱폼 전환(3회 -> -5%p) + 숏폼 스와이프(20회 -> -2.5%p) = -7.5%p
+        assertEquals(-0.05, adj.longformSwitchDelta, 0.001)
+        assertEquals(-0.025, adj.shortformSwipeCountDelta, 0.001)
+        assertEquals(-0.075, adj.contentSwitchDelta, 0.001)
 
         // 2. Candidate reasons
         val reasons = JevCandidatePolicy.reasons(ctxAll, s)
         assertTrue("CONTINUOUS" in reasons)
         assertTrue("PRE_BEDTIME_DARK_USAGE" in reasons || "BEDTIME" in reasons)
-        assertTrue("INTERVENTION_RESISTANCE" in reasons)
+        assertTrue("LONGFORM_BINGE_CHAIN" in reasons)
         // 스와이프 과열은 전체 모드 후보 사유에서 제외
         assertFalse("RAPID_SWIPE_OVERHEAT" in reasons)
     }
@@ -484,5 +567,267 @@ class JevPolicyTest {
         val reasons = JevCandidatePolicy.reasons(ctxGame, s)
         assertTrue("CONTINUOUS" in reasons)
         assertFalse("RAPID_SWIPE_OVERHEAT" in reasons)
+    }
+
+    @Test fun ownItvVariantsDoNotIncrementContinuousUsage() {
+        val s = JevSettings()
+        assertFalse(s.targets("com.team.itv"))
+        assertFalse(s.targets("com.team.itv.teamtest"))
+        assertFalse(s.targets("com.team.itv.qa"))
+        assertFalse(s.targets("com.example.itv"))
+
+        val tracker = JevSessionTracker { "s-itv" }
+        // 숏폼 10초 시청 (1:1 -> 10초)
+        for (i in 0..10) {
+            tracker.observe(i * 1000L, JevSettings.YOUTUBE, JevSettings.YOUTUBE)
+        }
+        assertEquals(10_000L, tracker.context("ALL", 10_000L, 10_000L, null)?.continuousMs)
+
+        // 우리 앱(.teamtest 포함) 20초 체류 -> 증가 0초, 기존 10초 보존
+        for (i in 11..30) {
+            tracker.observe(i * 1000L, "com.team.itv.teamtest", null)
+        }
+        assertEquals(10_000L, tracker.context("ALL", 30_000L, 30_000L, null)?.continuousMs)
+
+        // 일반 앱 9초 사용 (1:3 -> +3초, 총 13초)
+        for (i in 31..39) {
+            tracker.observe(i * 1000L, "com.netflix.mediaclient", null)
+        }
+        assertEquals(13_000L, tracker.context("ALL", 39_000L, 39_000L, null)?.continuousMs)
+    }
+
+    @Test fun threeTierWeightingAccumulatesShortformMidAndLowAccurately() {
+        val tracker = JevSessionTracker { "s-3tier" }
+        // 1. 숏폼 10초 (1:1 -> 10초)
+        for (i in 0..10) {
+            tracker.observe(i * 1000L, JevSettings.YOUTUBE, JevSettings.YOUTUBE)
+        }
+        // 2. 인스타 피드/게임 30초 (1:2 -> 15초)
+        for (i in 11..40) {
+            tracker.observe(
+                i * 1000L,
+                JevSettings.INSTAGRAM,
+                null,
+                nonShortformTier = com.example.itv.domain.coaching.UsageWeightTier.MID_1_TO_2
+            )
+        }
+        // 3. 유튜브 롱폼/일반 앱 30초 (1:3 -> 10초)
+        for (i in 41..70) {
+            tracker.observe(
+                i * 1000L,
+                "com.android.chrome",
+                null,
+                nonShortformTier = com.example.itv.domain.coaching.UsageWeightTier.LOW_1_TO_3
+            )
+        }
+        val allCtx = tracker.context("ALL", 70_000L, 70_000L, null)!!
+        assertEquals(10_000L, allCtx.rawShortformMs)
+        assertEquals(30_000L, allCtx.rawMidWeightMs)
+        assertEquals(60_000L, allCtx.rawGeneralMs) // 30s mid + 30s low
+        // 총 환산: 10s + (30s / 2) + (30s / 3) = 35s
+        assertEquals(35_000L, allCtx.continuousMs)
+        assertEquals(35_000L, allCtx.sessionMs)
+    }
+
+    @Test fun tickJitterUpTo5SecondsDoesNotResetContinuousShortform() {
+        val tracker = JevSessionTracker { "s-jitter" }
+        // 정상 1초 틱 10초 누적
+        for (i in 0..10) {
+            tracker.observe(i * 1000L, JevSettings.YOUTUBE, JevSettings.YOUTUBE)
+        }
+        assertEquals(10_000L, tracker.context("ALL", 10_000L, 10_000L, null)?.continuousMs)
+
+        // 실기기 메인 스레드 지터(2.5초 지연 틱) 발생 시에도 연속 시청이 0초로 초기화되지 않고 그대로 이어져야 함
+        tracker.observe(12_500L, JevSettings.YOUTUBE, JevSettings.YOUTUBE)
+        tracker.observe(13_500L, JevSettings.YOUTUBE, JevSettings.YOUTUBE)
+        assertEquals(13_500L, tracker.context("ALL", 13_500L, 13_500L, null)?.continuousMs)
+    }
+
+    @Test fun fullOneToOneTierAccumulatesShortformEvenWhenConfirmedPkgIsNull() {
+        val tracker = JevSessionTracker { "s-tier1" }
+        tracker.observe(0L, JevSettings.YOUTUBE, JevSettings.YOUTUBE)
+        tracker.observe(
+            1_000L,
+            JevSettings.YOUTUBE,
+            null,
+            nonShortformTier = com.example.itv.domain.coaching.UsageWeightTier.FULL_1_TO_1
+        )
+        tracker.observe(
+            2_000L,
+            JevSettings.YOUTUBE,
+            null,
+            nonShortformTier = com.example.itv.domain.coaching.UsageWeightTier.FULL_1_TO_1
+        )
+        val allCtx = tracker.context("ALL", 2_000L, 2_000L, null)!!
+        assertEquals(2_000L, allCtx.rawShortformMs)
+        assertEquals(2_000L, allCtx.continuousMs)
+    }
+
+    @Test fun restUsageClockRespectsJev180SecondNaturalRestThreshold() {
+        val clock = com.example.itv.domain.coaching.RestUsageClock(com.example.itv.domain.coaching.TestCoachingPolicy.REST_MS)
+        for (i in 0..10) {
+            clock.observe(
+                now = i * 1000L,
+                using = true,
+                weightTier = com.example.itv.domain.coaching.UsageWeightTier.FULL_1_TO_1,
+                restThresholdMs = com.example.itv.domain.coaching.TestCoachingPolicy.RECOGNIZED_REST_MS
+            )
+        }
+        assertEquals(10_000L, clock.usedMs)
+        // Jev 모드에서 화면을 20초만 끈 경우(180초 미만) 사용량이 초기화되면 안 됨
+        var resetTriggered = false
+        for (i in 11..31) {
+            if (clock.observe(
+                    now = i * 1000L,
+                    using = false,
+                    weightTier = com.example.itv.domain.coaching.UsageWeightTier.LOW_1_TO_3,
+                    restThresholdMs = com.example.itv.domain.coaching.TestCoachingPolicy.RECOGNIZED_REST_MS
+                )
+            ) {
+                resetTriggered = true
+            }
+        }
+        assertFalse(resetTriggered)
+        assertEquals(10_000L, clock.usedMs)
+    }
+
+    @Test fun youtubeLongformAndInstagramFeedDoNotApplyShortformSwipePenalty() {
+        val s = JevSettings(continuousSeconds = 600, personalizedEnabled = true)
+        val youtubeLongform = JevContext(
+            sessionId = "s-yt-lf",
+            packageName = JevSettings.YOUTUBE,
+            sessionMs = 900_000L,
+            continuousMs = 900_000L,
+            returns10m = 0,
+            returnsObservedSeconds = 600,
+            bedtimePassedMinutes = null,
+            observedAt = 1000L,
+            quality = "VALID",
+            effectiveSpm1m = 18.0,
+            fastSwipeStreak = 5,
+            swipeAccel1m = 4.0,
+            swipeOverheated = true,
+            youtubeWatchMode = "LONGFORM_PORTRAIT",
+            appCategory = "LONGFORM_VIDEO"
+        )
+        assertFalse(JevCandidatePolicy.isShortformContext(youtubeLongform))
+        assertEquals(0.0, JevCandidatePolicy.computeThresholdAdjustment(s, youtubeLongform).swipeDelta, 0.001)
+        assertFalse("RAPID_SWIPE_OVERHEAT" in JevCandidatePolicy.reasons(youtubeLongform, s))
+
+        val instagramFeed = youtubeLongform.copy(
+            packageName = JevSettings.INSTAGRAM,
+            youtubeWatchMode = null,
+            appCategory = "COMMUNITY_SNS"
+        )
+        assertFalse(JevCandidatePolicy.isShortformContext(instagramFeed))
+        assertEquals(0.0, JevCandidatePolicy.computeThresholdAdjustment(s, instagramFeed).swipeDelta, 0.001)
+        assertFalse("RAPID_SWIPE_OVERHEAT" in JevCandidatePolicy.reasons(instagramFeed, s))
+
+        val youtubeShorts = youtubeLongform.copy(
+            youtubeWatchMode = "SHORTS",
+            appCategory = "SHORTFORM"
+        )
+        assertTrue(JevCandidatePolicy.isShortformContext(youtubeShorts))
+        assertTrue(JevCandidatePolicy.computeThresholdAdjustment(s, youtubeShorts).swipeDelta < 0.0)
+        assertTrue("RAPID_SWIPE_OVERHEAT" in JevCandidatePolicy.reasons(youtubeShorts, s))
+    }
+
+    @Test fun unifiedDarkLuxThresholdIs20LxAcrossPolicies() {
+        val s = JevSettings(probabilityThreshold = 0.50, personalizedEnabled = true)
+        val base = JevContext(
+            sessionId = "s-lux",
+            packageName = JevSettings.YOUTUBE,
+            sessionMs = 600_000L,
+            continuousMs = 600_000L,
+            returns10m = 0,
+            returnsObservedSeconds = 600,
+            bedtimePassedMinutes = 20,
+            observedAt = 1000L,
+            quality = "VALID",
+            bedtimeDistanceMinutes = 20,
+            screenBrightness = 40,
+            isNearOrOccluded = false
+        )
+
+        // 18 lx (<= 20 lx): 사전 개입 정책 & Jev 임계값 보정 모두 암실로 판정
+        assertTrue(com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isDarkRoom(18f, false))
+        val darkAdj = JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(ambientLux = 18f))
+        assertTrue("18 lx should apply post-bedtime dark adjustment (< 0.0)", darkAdj.bedtimeDelta < 0.0)
+
+        // 22 lx (> 20 lx): 사전 개입 정책 & Jev 임계값 보정 모두 암실 아님으로 일치
+        assertFalse(com.example.itv.domain.coaching.ContextualPreInterventionPolicy.isDarkRoom(22f, false))
+        val nonDarkAdj = JevCandidatePolicy.computeThresholdAdjustment(s, base.copy(ambientLux = 22f))
+        assertEquals("22 lx should not apply dark-room penalty", 0.0, nonDarkAdj.bedtimeDelta, 0.001)
+    }
+
+    @Test fun restorePreservesPerTierTotalsAndRawTotalMs() {
+        val tracker = JevSessionTracker { "s-restore" }
+        // 숏폼 60초(1:1=60s) + 중가중치 120초(1:2=60s) + 저가중치 180초(1:3=60s)
+        // 가중 합계 = 180초, 실사용 합계(totalRawMs) = 360초
+        tracker.restore(
+            pkg = "ALL",
+            id = "restored-session",
+            totalMs = 180_000L,
+            entered = true,
+            totalShortformMs = 60_000L,
+            totalMidMs = 120_000L,
+            totalLowMs = 180_000L
+        )
+        val restored = tracker.states.getValue("ALL")
+        assertEquals("restored-session", restored.id)
+        assertEquals(60_000L, restored.totalShortformMs)
+        assertEquals(120_000L, restored.totalMidMs)
+        assertEquals(180_000L, restored.totalLowMs)
+        assertEquals(180_000L, restored.totalMs)
+        assertEquals(360_000L, restored.totalRawMs)
+
+        // 복구 후 일반 앱(1:3) 30초 추가 사용 시 기존 1:1/1:2/1:3 비율이 깨지지 않고 정확히 누적되어야 함
+        tracker.observe(0L, "com.android.chrome", null)
+        for (i in 1..30) {
+            tracker.observe(i * 1000L, "com.android.chrome", null)
+        }
+        val afterMore = tracker.states.getValue("ALL")
+        assertEquals(60_000L, afterMore.totalShortformMs)
+        assertEquals(120_000L, afterMore.totalMidMs)
+        assertEquals(210_000L, afterMore.totalLowMs)
+        assertEquals(190_000L, afterMore.totalMs) // 60 + 60 + 70
+        assertEquals(390_000L, afterMore.totalRawMs) // 60 + 120 + 210
+    }
+
+    @Test fun jevPercentFormatMatchesHudAndTestWindowWithoutHalfPercentDrift() {
+        val s = JevSettings(probabilityThreshold = 0.70, personalizedEnabled = true)
+        // 12회 숏폼 스와이프: -0.5%p -> 적용 기준 69.5% (기존 정수 반올림에서는 70%와 -1%p가 충돌하던 케이스)
+        val ctx12 = JevContext(
+            sessionId = "s-fmt",
+            packageName = JevSettings.YOUTUBE,
+            sessionMs = 120_000L,
+            continuousMs = 120_000L,
+            returns10m = 0,
+            returnsObservedSeconds = 120,
+            bedtimePassedMinutes = null,
+            observedAt = 1000L,
+            quality = "VALID",
+            shortformSwipeCount = 12
+        )
+        val adj12 = JevCandidatePolicy.computeThresholdAdjustment(s, ctx12)
+        assertEquals(-0.005, adj12.shortformSwipeCountDelta, 0.0001)
+        assertEquals(0.695, adj12.effectiveThreshold, 0.0001)
+
+        val baseTenths = JevPercentFormat.toTenthsPct(s.probabilityThreshold)
+        val effTenths = JevPercentFormat.toTenthsPct(adj12.effectiveThreshold)
+        val totalDeltaTenths = effTenths - baseTenths
+        assertEquals("70", JevPercentFormat.formatTenths(baseTenths))
+        assertEquals("69.5", JevPercentFormat.formatTenths(effTenths))
+        assertEquals("-0.5%p", JevPercentFormat.formatSignedDeltaTenths(totalDeltaTenths))
+
+        // HUD 여유 격차와 테스트 창 부족 격차가 항상 정확히 부호 반대로 일치해야 함
+        val prob = 0.5434
+        val probTenths = JevPercentFormat.toTenthsPct(prob)
+        val hudGapTenths = effTenths - probTenths
+        val testDiffTenths = probTenths - effTenths
+        assertEquals("54.3", JevPercentFormat.formatTenths(probTenths))
+        assertEquals("15.2", JevPercentFormat.formatTenths(hudGapTenths))
+        assertEquals("-15.2%p", JevPercentFormat.formatSignedDeltaTenths(testDiffTenths))
+        assertEquals(effTenths, probTenths + hudGapTenths)
     }
 }

@@ -122,9 +122,7 @@ class JevRuntime private constructor(context: Context) {
         var dynamicIntervalSeconds: Int=300,
         var lastGap: Double?=null,
         var lastOutcome: String?=null,
-        var lastOutcomeAt: Long=0L,
-        var lastOutcomeSwipes: Int=0,
-        var resistanceStreak: Int=0
+        var lastOutcomeAt: Long=0L
     )
     private val controls=mutableMapOf<String,Attempt>()
     private val lastActiveWallMs=mutableMapOf<String,Long>()
@@ -138,8 +136,12 @@ class JevRuntime private constructor(context: Context) {
     private var safeSince: Long?=null
     private var darkSince: Long?=null
     private var suddenDarkTriggeredSession: String?=null
+    private var screenOffSinceWallMs: Long?=null
+    private var screenOffRestResetDone: Boolean=false
+    private var networkRetryAfterElapsed: Long=0L
     private var pendingTransferApproval: Approval?=null
     private var savedAt=0L
+    private var lastPersistedJson: String? = null
     private var loggedAt=0L
     private var loggedReason=""
     val missionActiveState=MutableStateFlow(false)
@@ -160,7 +162,9 @@ class JevRuntime private constructor(context: Context) {
                     val nowWall=System.currentTimeMillis()
                     val todayStr=LocalDate.now().toString()
                     val restorePkgs = (listOf(JevSettings.INSTAGRAM, JevSettings.YOUTUBE, "ALL") + json.keys().asSequence().toList()).distinct()
+                    var restoredAllSession = false
                     for(pkg in restorePkgs) {
+                        if (pkg == "boot" || pkg == "sessionCategories") continue
                         val a=json.optJSONObject(pkg) ?: continue
                         val savedDate=a.optString("lastActiveDate","")
                         val savedWall=a.optLong("lastActiveWallMs",0L)
@@ -170,21 +174,32 @@ class JevRuntime private constructor(context: Context) {
                         if(sessionStillRecent) {
                             lastActiveDate[pkg]=todayStr
                             lastActiveWallMs[pkg]=savedWall
-                            tracker.restore(pkg,a.optString("session",UUID.randomUUID().toString()),a.optLong("total"),a.optBoolean("entered"))
+                            val savedTotal = a.optLong("total")
+                            val savedSf = if (a.has("totalShortform")) a.optLong("totalShortform") else savedTotal
+                            val savedMid = a.optLong("totalMid", 0L)
+                            val savedLow = a.optLong("totalLow", 0L)
+                            tracker.restore(pkg, a.optString("session",UUID.randomUUID().toString()), savedTotal, a.optBoolean("entered"), savedSf, savedMid, savedLow)
+                            if (pkg == "ALL") restoredAllSession = true
                             val sameBoot=bootId>=0 && json.optInt("boot",-2)==bootId
-                            controls[pkg]=Attempt(if(sameBoot)a.optLong("at") else SystemClock.elapsedRealtime(),a.optLong("attemptTotal"),
+                            val savedAttemptTotal = if (a.has("attemptRawTotal")) a.optLong("attemptRawTotal") else a.optLong("attemptTotal")
+                            controls[pkg]=Attempt(if(sameBoot)a.optLong("at") else SystemClock.elapsedRealtime(), savedAttemptTotal,
                                 a.optBoolean("asked"),a.optString("suppressed").takeIf { it.isNotEmpty() },
                                 if(sameBoot)a.optLong("deferUntil") else if(a.optLong("deferUntil")>0)Long.MAX_VALUE else 0,
                                 a.optString("attemptSession",a.optString("session")),
                                 a.optInt("dynInterval", 300),
-                                if(a.has("lastGap")) a.optDouble("lastGap") else null,
+                                a.optDouble("lastGap", -1.0).takeIf { it.isFinite() && it >= 0.0 },
                                 a.optString("lastOutcome").takeIf { it.isNotEmpty() },
-                                0L,
-                                a.optInt("lastOutcomeSwipes", 0),
-                                a.optInt("resistanceStreak", 0))
+                                0L)
                         } else {
                             tracker.resetSession(pkg)
                         }
+                    }
+                    if (restoredAllSession) {
+                        com.example.itv.infrastructure.observation.SessionCategoryTracker.restoreFromJson(
+                            json.optJSONObject("sessionCategories")
+                        )
+                    } else {
+                        com.example.itv.infrastructure.observation.SessionCategoryTracker.clear()
                     }
                     loaded=true
                     persist()
@@ -217,53 +232,96 @@ class JevRuntime private constructor(context: Context) {
     }
     private fun bedtime(settings: JevSettings): Int? {
         if(!settings.bedtimeEnabled)return null
-        val minute=bedtimeMinute ?: return null
-        val now=ZonedDateTime.now()
-        var start=now.toLocalDate().atStartOfDay(now.zone).plusMinutes(minute.toLong())
-        if(now.isBefore(start))start=start.minusDays(1)
-        val elapsed=Duration.between(start,now).toMinutes()
-        return elapsed.takeIf { it in 0 until settings.bedtimeWindowMinutes.toLong() }?.toInt()
+        val nowWall = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+        val lastSleep = com.example.itv.infrastructure.sleep.SleepWakeCycleStore.getLastCompletedSleep(appContext)
+        val minute=bedtimeMinute
+        if (minute != null) {
+            if (com.example.itv.domain.sleep.SleepWakeCyclePolicy.hasCompletedSleepForBedtimeCycle(
+                    nowWallMs = nowWall,
+                    targetMinuteOfDay = minute,
+                    zone = zone,
+                    lastSleepEndWallMs = lastSleep?.sleepEndWallMs,
+                    lastSleepDurationMs = lastSleep?.durationMs
+                )
+            ) {
+                return null
+            }
+            val now=ZonedDateTime.now(zone)
+            var start=now.toLocalDate().atStartOfDay(now.zone).plusMinutes(minute.toLong())
+            if(now.isBefore(start))start=start.minusDays(1)
+            val elapsed=Duration.between(start,now).toMinutes()
+            return elapsed.takeIf { it in 0 until settings.bedtimeWindowMinutes.toLong() }?.toInt()
+        }
+        // 수동 취침 목표가 없는 경우에도 자동 추정/권장 취침 시각 경과분을 폴백으로 연동합니다.
+        // 단, 이미 3시간 이상 수면을 완료하고 기상했다면 전날 취침 경과로 간주하지 않습니다.
+        val ambientSnap = com.example.itv.infrastructure.observation.LightAndBrightnessTracker
+            .getInstance(appContext).snapshot.value
+        if (ambientSnap.hasWokenUpFromSleep) return null
+        val autoDist = ambientSnap.recommendedBedtimeDistanceMinutes ?: ambientSnap.bedtimeDistanceMinutes
+        val maxWindow = minOf(
+            settings.bedtimeWindowMinutes,
+            com.example.itv.domain.sleep.SleepWakeCyclePolicy.MAX_POST_BEDTIME_MINUTES + 1
+        )
+        return autoDist?.takeIf { it in 0 until maxWindow }
     }
     fun enrichContext(base: JevContext, nowElapsed: Long = SystemClock.elapsedRealtime()): JevContext {
         val personal = ShortformPersonalStatsStore.quickContextMetrics(
             context = appContext,
             pkg = base.packageName,
-            currentContinuousMs = base.continuousMs
+            currentContinuousMs = base.continuousMs,
+            rawShortformSessionMs = base.rawShortformMs
         )
         val isAll = base.packageName == "ALL"
-        val isShortform = base.packageName == JevSettings.INSTAGRAM || base.packageName == JevSettings.YOUTUBE
+        val includeLongform = base.packageName == JevSettings.YOUTUBE || isAll
+        val lfMetricsAll = com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.getJevLongformMetrics(base.observedAt)
+        val lfMetrics = if (includeLongform) lfMetricsAll else null
+
+        val genSnap = com.example.itv.infrastructure.observation.GeneralAppTracker.snapshot.value
+        val igMode = com.example.itv.infrastructure.observation.instagram.InstagramTracker.snapshot.value.mode
+        val isReelsNow = ReelsProbe.screenState() == 1 ||
+            igMode == com.example.itv.infrastructure.observation.instagram.InstagramScreenMode.REELS
+        val isYoutubeShortsNow = base.packageName == JevSettings.YOUTUBE &&
+            (lfMetrics?.youtubeWatchMode == "SHORTS" || YoutubeProbe.screenState() == 1)
+        val isInstagramReelsNow = base.packageName == JevSettings.INSTAGRAM && isReelsNow
+        val isActiveShortformScreen = isYoutubeShortsNow || isInstagramReelsNow
+
         val shortformApp = if (base.packageName == JevSettings.INSTAGRAM) ShortformApp.INSTAGRAM else ShortformApp.YOUTUBE
-        val swipeSnap = if (isShortform) SwipeDynamicsTracker.snapshot(shortformApp, nowElapsed, base.observedAt) else null
+        val swipeSnap = if (isActiveShortformScreen) SwipeDynamicsTracker.snapshot(shortformApp, nowElapsed, base.observedAt) else null
         val effSpm1m = swipeSnap?.effectiveSpm1m?.takeIf { swipeSnap.totalSwipesInRun > 0 || it > 0.0 }
         val effSessionSpm = swipeSnap?.effectiveSessionSpm?.takeIf { swipeSnap.totalSwipesInRun > 0 || it > 0.0 }
-        val personalSpm = if (isShortform) personal.personalAvgSpm?.takeIf { it > 0.0 } else null
+        val personalSpm = if (isActiveShortformScreen) personal.personalAvgSpm?.takeIf { it > 0.0 } else null
         val spmRatio = if (effSpm1m != null && personalSpm != null && personalSpm >= 1.0) {
             kotlin.math.round((effSpm1m / personalSpm) * 100.0) / 100.0
         } else null
         val accel1m = swipeSnap?.effectiveAccel1m?.takeIf { swipeSnap.totalSwipesInRun > 0 || it != 0.0 }
         val streak = swipeSnap?.currentFastStreak ?: 0
-        val overheated = isShortform && ((streak >= 3 && (effSpm1m ?: 0.0) >= 10.0) || ((effSpm1m ?: 0.0) >= 12.0 && (accel1m ?: 0.0) >= 3.0))
+        val overheated = isActiveShortformScreen && ((streak >= 3 && (effSpm1m ?: 0.0) >= 10.0) || ((effSpm1m ?: 0.0) >= 12.0 && (accel1m ?: 0.0) >= 3.0))
 
         val ambient = com.example.itv.infrastructure.observation.LightAndBrightnessTracker.getInstance(appContext).snapshot.value
         val isOccluded = ambient.isOccluded || (ambient.isNear && (ambient.proximityDistanceCm ?: 5f) <= 1.0f)
         val bedtimeDist = ambient.bedtimeDistanceMinutes ?: base.bedtimePassedMinutes
 
-        val ctrl = controls[base.packageName] ?: if (isAll) controls.values.filter { it.lastOutcome != null }.maxByOrNull { it.lastOutcomeAt } else null
-        val outcome = ctrl?.lastOutcome
-        val outcomeSwipes = ctrl?.lastOutcomeSwipes ?: 0
-        val currSwipes = swipeSnap?.totalSwipesInRun ?: 0
-        val isPostActive = (outcome != null) && (currSwipes > outcomeSwipes || base.continuousMs >= 10_000L)
-        val resistanceStreak = ctrl?.resistanceStreak ?: 0
+        val ytSwipes = maxOf(
+            SwipeDynamicsTracker.snapshot(ShortformApp.YOUTUBE, nowElapsed, base.observedAt).totalSwipesInRun,
+            YoutubeProbe.candidates,
+            YoutubeProbe.lastRunCandidates
+        )
+        val igSwipes = maxOf(
+            SwipeDynamicsTracker.snapshot(ShortformApp.INSTAGRAM, nowElapsed, base.observedAt).totalSwipesInRun,
+            ReelsProbe.candidates,
+            ReelsProbe.lastRunCandidates
+        )
+        // 숏폼 누적 스와이프 수와 롱폼 연속 전환 수는 3분 자연 휴식까지 유지되는 세션 통합 지표이므로
+        // 앱 전환이나 HUD/테스트 창 간 조회 시 동일한 값을 사용합니다.
+        val shortformSwipeCount = ytSwipes + igSwipes
 
-        val includeLongform = base.packageName == JevSettings.YOUTUBE || isAll
-        val lfMetrics = if (includeLongform) {
-            com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.getJevLongformMetrics(base.observedAt)
-        } else null
-
-        val genSnap = com.example.itv.infrastructure.observation.GeneralAppTracker.snapshot.value
         val resolvedAppCategory = when {
-            base.packageName == JevSettings.INSTAGRAM -> "SHORTFORM"
-            base.packageName == JevSettings.YOUTUBE && lfMetrics?.youtubeWatchMode == "SHORTS" -> "SHORTFORM"
+            base.packageName == JevSettings.INSTAGRAM && isReelsNow -> "SHORTFORM"
+            base.packageName == JevSettings.INSTAGRAM && igMode == com.example.itv.infrastructure.observation.instagram.InstagramScreenMode.DM -> "MESSENGER"
+            base.packageName == JevSettings.INSTAGRAM -> "COMMUNITY_SNS"
+            isYoutubeShortsNow -> "SHORTFORM"
+            base.packageName == JevSettings.YOUTUBE && lfMetrics?.youtubeWatchMode == "BROWSE_FEED" -> "COMMUNITY_SNS"
             base.packageName == JevSettings.YOUTUBE -> "LONGFORM_VIDEO"
             genSnap.category == com.example.itv.infrastructure.observation.InferredAppCategory.GAME -> "GAME"
             genSnap.category == com.example.itv.infrastructure.observation.InferredAppCategory.DOCUMENT -> "DOCUMENT"
@@ -273,8 +331,9 @@ class JevRuntime private constructor(context: Context) {
             else -> genSnap.category.name
         }
         val resolvedActivityPhase = when {
-            isShortform -> if (overheated) "FAST_SWIPING" else "BROWSING"
+            isActiveShortformScreen -> if (overheated) "FAST_SWIPING" else "BROWSING"
             base.packageName == JevSettings.YOUTUBE && (lfMetrics?.currentVideoWatchMs ?: 0L) > 0L -> "VIDEO_PLAYING"
+            base.packageName == JevSettings.YOUTUBE && lfMetrics?.youtubeWatchMode == "BROWSE_FEED" -> "BROWSING"
             genSnap.gamePhase != com.example.itv.infrastructure.observation.GamePhase.NONE -> genSnap.gamePhase.name
             genSnap.isKeyboardOrInputActive -> "TEXT_TYPING"
             genSnap.idleSeconds >= 15L -> "IDLE"
@@ -301,10 +360,8 @@ class JevRuntime private constructor(context: Context) {
             screenBrightness = ambient.screenBrightness,
             isNearOrOccluded = isOccluded,
             bedtimeDistanceMinutes = bedtimeDist,
+            recommendedBedtimeDistanceMinutes = ambient.recommendedBedtimeDistanceMinutes,
             userEnvironmentState = ambient.userEnvironmentState.name,
-            lastInterventionOutcome = outcome,
-            postInterventionActivity = isPostActive,
-            resistanceStreak = resistanceStreak,
             estimatedDayType = personal.estimatedDayType?.name,
             dayTypeReason = personal.dayTypeReason,
             longformWatchMs = lfMetrics?.totalLongformWatchMs ?: 0L,
@@ -315,8 +372,110 @@ class JevRuntime private constructor(context: Context) {
             activityPhase = resolvedActivityPhase,
             audioPipelineKind = resolvedAudioPipeline,
             generalAppIdleSeconds = idleSec,
-            consecutiveLongformChainCount = lfMetrics?.consecutiveChainCount ?: 0
+            consecutiveLongformChainCount = lfMetricsAll.consecutiveChainCount,
+            shortformSwipeCount = shortformSwipeCount
         )
+    }
+
+    /**
+     * HUD와 앱 내 Jev 테스트 창이 완전히 동일한 기준 확률·보정 내역을 계산할 수 있도록
+     * 현재 평가용 [JevContext]의 단일 기준(Single Source of Truth)을 반환합니다.
+     */
+    fun currentEvaluationContext(
+        nowElapsed: Long = SystemClock.elapsedRealtime(),
+        nowWall: Long = System.currentTimeMillis()
+    ): JevContext {
+        state.value.context?.let { live ->
+            return live
+        }
+        val settings = store.settings.value
+        val allSession = tracker.states["ALL"]
+        val ytSession = tracker.states[JevSettings.YOUTUBE]
+        val igSession = tracker.states[JevSettings.INSTAGRAM]
+        val devStatus = com.example.itv.domain.coaching.DeveloperStatus.value
+        val lastCtx = lastObservedContext
+
+        val allC = allSession?.continuousMs ?: 0L
+        val sumC = (ytSession?.continuousMs ?: 0L) + (igSession?.continuousMs ?: 0L)
+        val continuousNow = maxOf(allC, maxOf(devStatus.usedMs, sumC))
+        val allLast = allSession?.lastRunContinuousMs ?: 0L
+        val sumLast = (ytSession?.lastRunContinuousMs ?: 0L) + (igSession?.lastRunContinuousMs ?: 0L)
+        val continuousLast = maxOf(allLast, maxOf(devStatus.usedMs, sumLast))
+        val continuousMs = if (continuousNow > 0L) continuousNow else maxOf(continuousLast, lastCtx?.continuousMs ?: 0L)
+
+        val allTotal = allSession?.totalMs ?: 0L
+        val sumTotal = (ytSession?.totalMs ?: 0L) + (igSession?.totalMs ?: 0L)
+        val totalMs = maxOf(allTotal, maxOf(devStatus.usedMs, maxOf(sumTotal, lastCtx?.sessionMs ?: 0L)))
+
+        val rawShortformMs = maxOf(
+            allSession?.rawShortformMs ?: 0L,
+            maxOf((ytSession?.rawShortformMs ?: 0L) + (igSession?.rawShortformMs ?: 0L), lastCtx?.rawShortformMs ?: 0L)
+        )
+        val rawMidWeightMs = maxOf(
+            allSession?.rawMidMs ?: 0L,
+            maxOf((ytSession?.rawMidMs ?: 0L) + (igSession?.rawMidMs ?: 0L), lastCtx?.rawMidWeightMs ?: 0L)
+        )
+        val rawGeneralMs = maxOf(
+            allSession?.rawGeneralMs ?: 0L,
+            maxOf((ytSession?.rawGeneralMs ?: 0L) + (igSession?.rawGeneralMs ?: 0L), lastCtx?.rawGeneralMs ?: 0L)
+        )
+        val returns = maxOf(
+            allSession?.returns?.size ?: ((ytSession?.returns?.size ?: 0) + (igSession?.returns?.size ?: 0)),
+            lastCtx?.returns10m ?: 0
+        )
+        val sessionId = lastCtx?.sessionId ?: allSession?.id ?: ytSession?.id ?: igSession?.id ?: java.util.UUID.randomUUID().toString()
+        val liveBedtime = bedtime(settings) ?: lastCtx?.bedtimePassedMinutes
+
+        val base = JevContext(
+            sessionId = sessionId,
+            packageName = lastCtx?.packageName ?: "ALL",
+            sessionMs = totalMs,
+            continuousMs = continuousMs,
+            returns10m = returns,
+            returnsObservedSeconds = lastCtx?.returnsObservedSeconds ?: 600,
+            bedtimePassedMinutes = liveBedtime,
+            observedAt = nowWall,
+            rawShortformMs = rawShortformMs,
+            rawGeneralMs = rawGeneralMs,
+            rawMidWeightMs = rawMidWeightMs
+        )
+        val enriched = enrichContext(base, nowElapsed)
+
+        // 직전 관측 화면이 숏폼(쇼츠/릴스)이었던 경우, ITV 앱(테스트 창)으로 전환한 동안에도
+        // HUD와 테스트 창이 동일한 스와이프 과열 보정(swipeDelta)을 표시하도록 직전 숏폼 동역학을 유지합니다.
+        val lastWasShortform = lastCtx != null && JevCandidatePolicy.isShortformContext(lastCtx)
+        return if (lastWasShortform && !JevCandidatePolicy.isShortformContext(enriched)) {
+            val shortApp = if (lastCtx.packageName == JevSettings.INSTAGRAM) ShortformApp.INSTAGRAM else ShortformApp.YOUTUBE
+            val swipeSnap = SwipeDynamicsTracker.snapshot(shortApp, nowElapsed, nowWall)
+            val hasSwipes = swipeSnap.totalSwipesInRun > 0 || (lastCtx.effectiveSpm1m ?: 0.0) > 0.0
+            if (hasSwipes) {
+                val effSpm1m = swipeSnap.effectiveSpm1m.takeIf { swipeSnap.totalSwipesInRun > 0 || it > 0.0 } ?: lastCtx.effectiveSpm1m
+                val effSessionSpm = swipeSnap.effectiveSessionSpm.takeIf { swipeSnap.totalSwipesInRun > 0 || it > 0.0 } ?: lastCtx.effectiveSessionSpm
+                val accel1m = swipeSnap.effectiveAccel1m.takeIf { swipeSnap.totalSwipesInRun > 0 || it != 0.0 } ?: lastCtx.swipeAccel1m
+                val streak = if (swipeSnap.totalSwipesInRun > 0) swipeSnap.currentFastStreak else lastCtx.fastSwipeStreak
+                val personalSpm = enriched.personalAvgSpm ?: lastCtx.personalAvgSpm
+                val spmRatio = if (effSpm1m != null && personalSpm != null && personalSpm >= 1.0) {
+                    kotlin.math.round((effSpm1m / personalSpm) * 100.0) / 100.0
+                } else lastCtx.currentVsPersonalSpmRatio
+                val overheated = (streak >= 3 && (effSpm1m ?: 0.0) >= 10.0) || ((effSpm1m ?: 0.0) >= 12.0 && (accel1m ?: 0.0) >= 3.0)
+                enriched.copy(
+                    appCategory = "SHORTFORM",
+                    youtubeWatchMode = lastCtx.youtubeWatchMode ?: enriched.youtubeWatchMode,
+                    effectiveSpm1m = effSpm1m,
+                    effectiveSessionSpm = effSessionSpm,
+                    personalAvgSpm = personalSpm,
+                    currentVsPersonalSpmRatio = spmRatio,
+                    swipeAccel1m = accel1m,
+                    fastSwipeStreak = streak,
+                    swipeOverheated = overheated,
+                    activityPhase = if (overheated) "FAST_SWIPING" else "BROWSING"
+                )
+            } else {
+                enriched
+            }
+        } else {
+            enriched
+        }
     }
     fun tick(unlocked: Boolean, missionActive: Boolean, offerVisible: Boolean) {
         missionActiveState.value=missionActive
@@ -332,7 +491,38 @@ class JevRuntime private constructor(context: Context) {
             }
             revision=s.revision;safeSince=null
         }
-        val pkg=if(!unlocked)"LOCKED" else JevObservationHub.foregroundPackage.takeIf { now-JevObservationHub.checkedAt in 0..1500 }
+        // 3분 이상 화면 꺼짐(자연 휴식) 시에만 롱폼 영상 전환 횟수·숏폼 누적 스와이프 수 및 Jev 직전 확률 초기화 (15분 세션 만료와는 분리)
+        var confirmedScreenOffRestOnWake = false
+        if (!unlocked) {
+            val offSince = screenOffSinceWallMs ?: nowWall.also { screenOffSinceWallMs = it }
+            if (!screenOffRestResetDone && (nowWall - offSince) >= JevSessionTracker.RECOGNIZED_REST_MS) {
+                resetContentSwitchCounters()
+                resetProbability("SCREEN_OFF_NATURAL_REST")
+                screenOffRestResetDone = true
+            }
+        } else {
+            val offSince = screenOffSinceWallMs
+            if (offSince != null && (nowWall - offSince) >= JevSessionTracker.RECOGNIZED_REST_MS) {
+                confirmedScreenOffRestOnWake = true
+                if (!screenOffRestResetDone) {
+                    resetContentSwitchCounters()
+                    resetProbability("SCREEN_OFF_NATURAL_REST")
+                }
+                if ((nowWall - offSince) >= com.example.itv.domain.sleep.SleepWakeCyclePolicy.MIN_SLEEP_CYCLE_MS) {
+                    com.example.itv.infrastructure.observation.LightAndBrightnessTracker
+                        .getInstance(appContext)
+                        .onWakeUpFromSleep(offSince, nowWall, source = "JEV_SCREEN_OFF")
+                }
+            }
+            screenOffSinceWallMs = null
+            screenOffRestResetDone = false
+        }
+        val ownAppFg = WritingGuard.inAppForeground
+        val pkg = when {
+            !unlocked -> "LOCKED"
+            ownAppFg -> appContext.packageName
+            else -> JevObservationHub.foregroundPackage.takeIf { now - JevObservationHub.checkedAt in 0..FOREGROUND_FRESHNESS_MS }
+        }
         val trackedPkgs = (listOf(JevSettings.INSTAGRAM, JevSettings.YOUTUBE, "ALL") + tracker.states.keys + controls.keys).distinct()
         for(targetPkg in trackedPkgs) {
             val prevDate=lastActiveDate[targetPkg]
@@ -343,7 +533,7 @@ class JevRuntime private constructor(context: Context) {
                 (prevWall>0L && (nowWall-prevWall) in 0L until JevSessionTracker.INTERRUPTION_TOLERANCE_MS)
             val dateChangedWhileAway=prevDate!=null && prevDate!=todayStr && !currentlyActive
             val inactiveExpired=prevWall>0L && (nowWall-prevWall>=JevSessionTracker.SESSION_TIMEOUT_MS || nowWall<prevWall)
-            val screenOffRestExpired=!unlocked && prevWall>0L && (nowWall-prevWall>=JevSessionTracker.RECOGNIZED_REST_MS)
+            val screenOffRestExpired=confirmedScreenOffRestOnWake || (!unlocked && prevWall>0L && (nowWall-prevWall>=JevSessionTracker.RECOGNIZED_REST_MS))
             if(dateChangedWhileAway || inactiveExpired || screenOffRestExpired) {
                 tracker.resetSession(targetPkg)
                 controls.remove(targetPkg)
@@ -351,6 +541,11 @@ class JevRuntime private constructor(context: Context) {
                 lastActiveWallMs.remove(targetPkg)
                 if(lastObservedContext?.packageName==targetPkg)lastObservedContext=null
                 suddenDarkTriggeredSession = null
+                // 전체 세션("ALL")이 실제로 만료됐을 때만 카테고리 누적과 직전 확률을 초기화한다.
+                // (다른 앱을 시청 중인 상태에서 과거 백그라운드 앱 1개만 15분 만료되는 경우 진행 중인 세션을 날리지 않음)
+                if (targetPkg == "ALL") {
+                    resetProbability("SESSION_EXPIRED")
+                }
             } else if(prevDate!=null && prevDate!=todayStr) {
                 // Actively watching across 00:00 midnight: preserve the ongoing session without resetting
                 lastActiveDate[targetPkg]=todayStr
@@ -363,14 +558,22 @@ class JevRuntime private constructor(context: Context) {
             lastActiveDate["ALL"]=todayStr
         }
         val screen=when(pkg) {
-            JevSettings.INSTAGRAM -> ReelsProbe.screenState()
-            JevSettings.YOUTUBE -> YoutubeProbe.screenState()
+            JevSettings.INSTAGRAM -> {
+                val raw = ReelsProbe.screenState()
+                if (raw == 1 || com.example.itv.infrastructure.observation.instagram.InstagramTracker.snapshot.value.mode == com.example.itv.infrastructure.observation.instagram.InstagramScreenMode.REELS) 1 else raw
+            }
+            JevSettings.YOUTUBE -> {
+                val raw = YoutubeProbe.screenState()
+                if (raw == 1 || com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.isActivelyInShortsOrComments()) 1 else raw
+            }
             else -> 0
         }
         val guard=WritingGuard.blockReason()
         val confirmed=pkg?.takeIf { screen==1 && guard==null && s.targets(it) }
-        val effectivePkg=if(guard!=null && pkg!=appContext.packageName && pkg!="com.example.itv")"GUARD_BLOCKED" else pkg
-        tracker.observe(now,effectivePkg,confirmed)
+        val isOwnApp = pkg != null && (pkg == appContext.packageName || pkg.startsWith("com.team.itv") || pkg.startsWith("com.example.itv"))
+        val effectivePkg=if(guard!=null && !isOwnApp)"GUARD_BLOCKED" else pkg
+        val weightTier = com.example.itv.infrastructure.observation.UsageWeightResolver.resolveTier(effectivePkg)
+        tracker.observe(now, effectivePkg, confirmed, nonShortformTier = weightTier)
         val sameAppSafe=pkg!=null && s.targets(pkg) && guard==null && unlocked && screen>=0
         val c=pkg?.takeIf(s::targets)?.let { tracker.context(it,now,nowWall,bedtime(s)) }
             ?.let { enrichContext(it, now) }
@@ -406,25 +609,33 @@ class JevRuntime private constructor(context: Context) {
                 it.copy(quality="VALID")
             else it
         }
+        val isLandscapeNow = appContext.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         if(currentApproval!=null) {
-            if (sameAppSafe && approvalContext?.quality == "VALID" && (isShortsNow || isLongformNow)) {
-                // 숏폼 또는 롱폼 영상 시청 중에는 '시청 중 개입 금지' 원칙에 따라 영상 종료/전환 시점까지 승인을 만료시키지 않고 유지함
+            if (sameAppSafe && approvalContext?.quality == "VALID" && (isShortsNow || isLongformNow || isLandscapeNow)) {
+                // 숏폼·롱폼 영상 시청 중 또는 가로 모드 사용 중에는 종료/세로 전환 시점까지 승인을 만료시키지 않고 유지함
                 approval = currentApproval.copy(requestedAt = now)
             } else if (!JevCandidatePolicy.resultIsCurrent(currentApproval.settings.revision,s,currentApproval.captured,approvalContext,now-currentApproval.requestedAt)) {
                 suppress(currentApproval.trial,"STALE_CONTEXT_OR_RESULT");approval=null
             }
         }
         val control=c?.let { controls.getOrPut(it.packageName){Attempt()} }
+        val allSessionId = tracker.states["ALL"]?.id
+        val sessionControl = controls.getOrPut("ALL") { Attempt() }
         if(c!=null && control!=null && control.lastSession!=c.sessionId) {
             control.lastSession=c.sessionId;control.asked=false;control.at=0;control.total=0
             control.dynamicIntervalSeconds=300;control.lastGap=null
         }
+        if(allSessionId!=null && sessionControl.lastSession!=allSessionId) {
+            sessionControl.lastSession=allSessionId;sessionControl.asked=false;sessionControl.at=0;sessionControl.total=0
+            sessionControl.dynamicIntervalSeconds=300;sessionControl.lastGap=null
+        }
         if(control!=null && control.deferUntil in 1..now)control.deferUntil=0
+        if(sessionControl.deferUntil in 1..now)sessionControl.deferUntil=0
         val suppressionMap = (listOf(JevSettings.YOUTUBE, JevSettings.INSTAGRAM, "ALL") + listOfNotNull(pkg).filter(s::targets)).distinct().associateWith { targetPkg ->
             getAppSuppressionInfo(targetPkg, now, nowWall)
         }
         val reasons=if(c!=null)JevCandidatePolicy.reasons(c,s) else emptyList()
-        val isDarkAmbient = c != null && (c.ambientLux ?: 999f) <= 15f && !c.isNearOrOccluded
+        val isDarkAmbient = c != null && (c.ambientLux ?: 999f) <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.DARK_LUX_THRESHOLD && !c.isNearOrOccluded
         if (isDarkAmbient) {
             if (darkSince == null) darkSince = now
         } else {
@@ -434,10 +645,11 @@ class JevRuntime private constructor(context: Context) {
             }
         }
         val isSustainedDarkness = darkSince != null && (now - darkSince!! >= 5000L)
-        val suddenDarknessEvent = isSustainedDarkness && c != null && (suddenDarkTriggeredSession != c.sessionId)
+        val suddenDarknessEvent = isSustainedDarkness && c != null && (suddenDarkTriggeredSession != (allSessionId ?: c.sessionId))
         val isGeneralOrLongform = c != null && (c.packageName == "ALL" || (c.rawGeneralMs > c.rawShortformMs))
         val minInitialMs = if (isGeneralOrLongform) 120_000L else 90_000L
-        val initialProbeEligible = c != null && c.continuousMs >= minInitialMs && control?.asked != true
+        val sessionAsked = sessionControl.asked
+        val initialProbeEligible = c != null && c.continuousMs >= minInitialMs && !sessionAsked
 
         val effectiveReasons = when {
             reasons.isNotEmpty() -> reasons
@@ -445,6 +657,12 @@ class JevRuntime private constructor(context: Context) {
             initialProbeEligible -> listOf(if (isGeneralOrLongform) "INITIAL_LONGFORM_PROBE" else "INITIAL_90S_PROBE")
             else -> emptyList()
         }
+
+        val isSuppressedNow = c != null && (
+            control?.suppressedSession == c.sessionId ||
+                (allSessionId != null && sessionControl.suppressedSession == allSessionId)
+            )
+        val effectiveDeferUntil = maxOf(control?.deferUntil ?: 0L, sessionControl.deferUntil)
 
         val block = when {
             !s.collectionConsent -> "외부 전송 동의 필요"
@@ -455,17 +673,17 @@ class JevRuntime private constructor(context: Context) {
             c==null || c.quality!="VALID" -> "사용 화면 관측 대기"
             missionActive -> "미션 진행·완료 안내 대기"
             offerVisible -> "개입 표시 중"
-            control?.suppressedSession==c.sessionId -> {
-                val info = suppressionMap[c.packageName]
+            isSuppressedNow -> {
+                val info = suppressionMap["ALL"] ?: suppressionMap[c.packageName]
                 val remSec = info?.sessionResetRemainingSeconds ?: (JevSessionTracker.SESSION_TIMEOUT_MS / 1000L)
                 val remM = remSec / 60
                 val remS = remSec % 60
                 "현재 사용 구간 재제안 중단 (앱 15분 미사용 시 만료 · 남은 시간: ${remM}분 ${remS}초)"
             }
-            (control?.deferUntil ?: 0)>now -> {
-                if(control?.deferUntil==Long.MAX_VALUE) "재부팅으로 보류 시각 확인 불가 · 상태 초기화 필요"
+            effectiveDeferUntil > now -> {
+                if(effectiveDeferUntil==Long.MAX_VALUE) "재부팅으로 보류 시각 확인 불가 · 상태 초기화 필요"
                 else {
-                    val remSec = maxOf(0L, ((control?.deferUntil ?: 0L) - now) / 1000L)
+                    val remSec = maxOf(0L, (effectiveDeferUntil - now) / 1000L)
                     val remM = remSec / 60
                     val remS = remSec % 60
                     "‘나중에’ 일시 보류 중 (남은 시간: ${remM}분 ${remS}초)"
@@ -475,10 +693,14 @@ class JevRuntime private constructor(context: Context) {
             else -> null
         }
         val result=approval
-        val effectiveControl = control ?: lastObservedContext?.let { controls[it.packageName] }
+        // 동적 재평가 간격(intervalSec)이 이미 일반/롱폼 가중치를 반영하므로, 추가 시청 요구 시간은 물리 사용 시간(raw) 기준으로 맞춰
+        // 1:3 앱에서 "6분 후 재평가"가 실제 18분으로 3배 늘어나는 왜곡을 방지합니다.
+        val allRawTotalMs = tracker.states["ALL"]?.totalRawMs ?: ((c?.rawShortformMs ?: 0L) + (c?.rawGeneralMs ?: 0L))
+        val pkgRawTotalMs = c?.let { tracker.states[it.packageName]?.totalRawMs ?: (it.rawShortformMs + it.rawGeneralMs) } ?: 0L
+        val effectiveControl = if (sessionControl.asked) sessionControl else (control ?: lastObservedContext?.let { controls[it.packageName] })
         val intervalSec = effectiveControl?.dynamicIntervalSeconds ?: mutableState.value.dynamicIntervalSeconds ?: 300
-        val nextEvalIn = if (effectiveControl?.asked == true) maxOf(0L, (intervalSec * 1000L - (now - effectiveControl.at)) / 1000L) else 0L
-        val addViewingNeeded = if (effectiveControl?.asked == true && c != null) maxOf(0L, (intervalSec * 1000L - (c.sessionMs - effectiveControl.total)) / 1000L) else 0L
+        val nextEvalIn = if (sessionControl.asked) maxOf(0L, (intervalSec * 1000L - (now - sessionControl.at)) / 1000L) else 0L
+        val addViewingNeeded = if (sessionControl.asked && c != null) maxOf(0L, (intervalSec * 1000L - (allRawTotalMs - sessionControl.total)) / 1000L) else 0L
         val waitingStatusText = when {
             isShortsNow -> "확률 통과 · 다음 숏폼 전환 대기"
             isLongformNow -> "확률 통과 · 롱폼 영상 종료/전환 대기"
@@ -502,23 +724,35 @@ class JevRuntime private constructor(context: Context) {
         }
 
         if(block==null && c!=null && control!=null && approval==null && inFlight?.isActive!=true &&
+            now >= networkRetryAfterElapsed &&
             (safeSince?.let { now-it>=5000 }==true)) {
-            val regularTimeElapsed = !control.asked || (now-control.at>=intervalSec*1000L &&
-                c.sessionMs-control.total>=intervalSec*1000L)
+            val regularTimeElapsed = !sessionControl.asked || (now-sessionControl.at>=intervalSec*1000L &&
+                allRawTotalMs-sessionControl.total>=intervalSec*1000L)
             val eligible = regularTimeElapsed || suddenDarknessEvent
             if(eligible) {
+                val prevSessionAsked = sessionControl.asked
+                val prevSessionAt = sessionControl.at
+                val prevSessionTotal = sessionControl.total
+                val prevControlAsked = control.asked
+                val prevControlAt = control.at
+                val prevControlTotal = control.total
+                val prevSuddenDarkSession = suddenDarkTriggeredSession
                 if (suddenDarknessEvent) {
-                    suddenDarkTriggeredSession = c.sessionId
+                    suddenDarkTriggeredSession = allSessionId ?: c.sessionId
                 }
-                control.asked=true;control.at=now;control.total=c.sessionMs
+                sessionControl.asked=true;sessionControl.at=now;sessionControl.total=allRawTotalMs
+                control.asked=true;control.at=now;control.total=pkgRawTotalMs
                 persist()
                 inFlight=scope.launch {
                     try {
                         val answer=repository.evaluate(c,s,"LIVE",effectiveReasons.joinToString("|"))
+                        networkRetryAfterElapsed = 0L
                         val effThreshold = JevCandidatePolicy.effectiveThreshold(s, c)
                         val isGen = c.packageName == "ALL" || (c.rawGeneralMs > c.rawShortformMs)
                         val dynamicSec = JevCandidatePolicy.calculateDynamicInterval(effThreshold, answer.probability, isGen)
                         val gap = (effThreshold - answer.probability).coerceAtLeast(0.0)
+                        sessionControl.dynamicIntervalSeconds = dynamicSec
+                        sessionControl.lastGap = gap
                         control.dynamicIntervalSeconds = dynamicSec
                         control.lastGap = gap
                         mutableState.value=mutableState.value.copy(
@@ -527,9 +761,11 @@ class JevRuntime private constructor(context: Context) {
                             lastProbabilityGap=gap
                         )
                         val doneAt=SystemClock.elapsedRealtime()
-                        val sameForeground=JevObservationHub.foregroundPackage==c.packageName && doneAt-JevObservationHub.checkedAt in 0..1500
+                        val fgNow=JevObservationHub.foregroundPackage
+                        val sameForeground=(fgNow==c.packageName || (c.packageName=="ALL" && fgNow!=null && s.targets(fgNow))) &&
+                            doneAt-JevObservationHub.checkedAt in 0..FOREGROUND_FRESHNESS_MS
                         val fresh=(state.value.context ?: c.takeIf { sameForeground })?.let {
-                            if(sameForeground && it.packageName==c.packageName && it.sessionId==c.sessionId) it.copy(quality="VALID") else it
+                            if(sameForeground && (it.packageName==c.packageName || c.packageName=="ALL") && it.sessionId==c.sessionId) it.copy(quality="VALID") else it
                         }
                         when {
                             !attached || !enabled || !JevCandidatePolicy.resultIsCurrent(s.revision,store.settings.value,c,fresh,doneAt-now) ->
@@ -539,11 +775,38 @@ class JevRuntime private constructor(context: Context) {
                             else -> approval=Approval(answer.trial,s,c,doneAt)
                         }
                     } catch(e:CancellationException) { throw e }
-                    catch(e:Exception) { mutableState.value=mutableState.value.copy(status="Jev 요청 보류 · "+(e.message ?: "오류"));store.notice.value=e.message }
+                    catch(e:Exception) {
+                        val isDailyLimit = (e as? RelayFailure)?.code == "DAILY_LIMIT_REACHED"
+                        if (isDailyLimit) {
+                            networkRetryAfterElapsed = SystemClock.elapsedRealtime() + 300_000L
+                            mutableState.value=mutableState.value.copy(status="일일 Jev 평가 한도 도달 (${s.dailyLimit}회)")
+                            store.notice.value="오늘 Jev 평가 한도(${s.dailyLimit}회)에 도달했습니다."
+                        } else {
+                            // 일시적 네트워크 오류로 5~18분간 재요청이 봉쇄되지 않도록 호출 상태를 복구하고 30초 백오프 후 재시도합니다.
+                            sessionControl.asked = prevSessionAsked
+                            sessionControl.at = prevSessionAt
+                            sessionControl.total = prevSessionTotal
+                            control.asked = prevControlAsked
+                            control.at = prevControlAt
+                            control.total = prevControlTotal
+                            if (suddenDarknessEvent) {
+                                suddenDarkTriggeredSession = prevSuddenDarkSession
+                            }
+                            networkRetryAfterElapsed = SystemClock.elapsedRealtime() + NETWORK_ERROR_BACKOFF_MS
+                            persist()
+                            mutableState.value=mutableState.value.copy(status="Jev 요청 보류 (30초 후 재시도) · "+(e.message ?: "오류"))
+                            store.notice.value=e.message
+                        }
+                    }
                 }
             }
         }
-        if(now-savedAt>=5000)persist()
+        val persistIntervalMs = if (com.example.itv.infrastructure.observation.accessibility.WritingGuard.inAppForeground) {
+            30_000L
+        } else {
+            5_000L
+        }
+        if (now - savedAt >= persistIntervalMs) persist()
     }
     /** Called when approved and ready to display (on transition or when navigating within the same app). */
     fun canShow(transition: Boolean = true): Boolean {
@@ -557,12 +820,17 @@ class JevRuntime private constructor(context: Context) {
             WritingGuard.blockReason() != null
         ) return false
         val control=controls[pkg] ?: fgPkg?.let { controls[it] }
+        val allControl = controls["ALL"]
+        val allSessionId = tracker.states["ALL"]?.id
+        val isSuppressed = control?.suppressedSession == a.captured.sessionId ||
+            (allSessionId != null && allControl?.suppressedSession == allSessionId)
+        val effectiveDeferUntil = maxOf(control?.deferUntil ?: 0L, allControl?.deferUntil ?: 0L)
         val probe=when {
             pkg == JevSettings.INSTAGRAM || fgPkg == JevSettings.INSTAGRAM -> ReelsProbe.screenState()
             pkg == JevSettings.YOUTUBE || fgPkg == JevSettings.YOUTUBE -> YoutubeProbe.screenState()
             else -> 0
         }
-        val sameForeground=(fgPkg==pkg || (pkg=="ALL" && fgPkg!=null && s.targets(fgPkg))) && now-JevObservationHub.checkedAt in 0..1500
+        val sameForeground=(fgPkg==pkg || (pkg=="ALL" && fgPkg!=null && s.targets(fgPkg))) && now-JevObservationHub.checkedAt in 0..FOREGROUND_FRESHNESS_MS
         val currentContext=(state.value.context ?: a.captured.takeIf { sameForeground })?.let {
             if(sameForeground && (it.packageName==pkg || pkg=="ALL") && it.sessionId==a.captured.sessionId)
                 it.copy(packageName = pkg, quality = "VALID")
@@ -591,7 +859,7 @@ class JevRuntime private constructor(context: Context) {
         return attached && enabled && s.collectionConsent && s.actualIntervention && store.tokenConfigured.value &&
             CoachingConsentStore.granted(appContext) && !missionActiveState.value && active==null &&
             sameForeground && readyForScreen &&
-            control?.suppressedSession!=a.captured.sessionId && (control?.deferUntil ?: 0)<=now &&
+            !isSuppressed && effectiveDeferUntil<=now &&
             WritingGuard.blockReason()==null && (transition || safeSince?.let { now-it>=5000 }==true) &&
             JevCandidatePolicy.resultIsCurrent(a.settings.revision,s,a.captured,currentContext,effectiveAgeMs)
     }
@@ -599,13 +867,14 @@ class JevRuntime private constructor(context: Context) {
     fun approvedPackage(): String? = approval?.captured?.packageName
     fun hasActiveOffer() = active != null
     fun canKeepDisplayed(): Boolean {
+        if (WritingGuard.inAppForeground) return false
         val displayed = displayedApproval ?: return false
         val now = SystemClock.elapsedRealtime()
         val currentFg = JevObservationHub.foregroundPackage
         val sameForeground = (currentFg == displayed.captured.packageName ||
             (displayed.captured.packageName == "ALL" && currentFg != null && store.settings.value.targets(currentFg)) ||
             JevObservationHub.isTransientSystemPackage(currentFg)) &&
-            now - JevObservationHub.checkedAt in 0..1500
+            now - JevObservationHub.checkedAt in 0..FOREGROUND_FRESHNESS_MS
         val currentContext = (state.value.context ?: displayed.captured.takeIf { sameForeground })?.let {
             if (sameForeground && (it.packageName == displayed.captured.packageName || displayed.captured.packageName == "ALL") && it.sessionId == displayed.captured.sessionId)
                 it.copy(packageName = displayed.captured.packageName, quality = "VALID")
@@ -649,12 +918,17 @@ class JevRuntime private constructor(context: Context) {
         val pkg = a.captured.packageName
         val fgPkg = JevObservationHub.foregroundPackage
         val control = controls[pkg] ?: fgPkg?.let { controls[it] }
+        val allControl = controls["ALL"]
+        val allSessionId = tracker.states["ALL"]?.id
+        val isSuppressed = control?.suppressedSession == a.captured.sessionId ||
+            (allSessionId != null && allControl?.suppressedSession == allSessionId)
+        val effectiveDeferUntil = maxOf(control?.deferUntil ?: 0L, allControl?.deferUntil ?: 0L)
         val probe = when {
             pkg == JevSettings.INSTAGRAM || fgPkg == JevSettings.INSTAGRAM -> ReelsProbe.screenState()
             pkg == JevSettings.YOUTUBE || fgPkg == JevSettings.YOUTUBE -> YoutubeProbe.screenState()
             else -> 0
         }
-        val sameForeground = (fgPkg == pkg || (pkg == "ALL" && fgPkg != null && s.targets(fgPkg))) && now - JevObservationHub.checkedAt in 0..1500
+        val sameForeground = (fgPkg == pkg || (pkg == "ALL" && fgPkg != null && s.targets(fgPkg))) && now - JevObservationHub.checkedAt in 0..FOREGROUND_FRESHNESS_MS
         if (!sameForeground) {
             val appLabel = when (pkg) {
                 JevSettings.YOUTUBE -> "YouTube"
@@ -663,15 +937,15 @@ class JevRuntime private constructor(context: Context) {
             }
             return "현재 화면이 대상 앱(${appLabel})이 아님"
         }
-        if (control?.suppressedSession == a.captured.sessionId) {
-            val info = getAppSuppressionInfo(pkg, now, System.currentTimeMillis())
+        if (isSuppressed) {
+            val info = getAppSuppressionInfo("ALL", now, System.currentTimeMillis())
             val remSec = info.sessionResetRemainingSeconds ?: (JevSessionTracker.SESSION_TIMEOUT_MS / 1000L)
             val remM = remSec / 60
             val remS = remSec % 60
             return "현재 사용 구간에서 이미 사용자가 응답하여 재개입 억제 중 (앱 15분 미사용 시 만료 · 남은 시간: ${remM}분 ${remS}초)"
         }
-        if ((control?.deferUntil ?: 0) > now) {
-            val remainSec = maxOf(0L, ((control?.deferUntil ?: 0L) - now) / 1000L)
+        if (effectiveDeferUntil > now) {
+            val remainSec = maxOf(0L, (effectiveDeferUntil - now) / 1000L)
             val remM = remainSec / 60
             val remS = remainSec % 60
             return "‘나중에’를 선택하여 일시 보류 중 (남은 시간: ${remM}분 ${remS}초)"
@@ -742,24 +1016,31 @@ class JevRuntime private constructor(context: Context) {
     }
     fun respond(action: String) {
         pendingTransferApproval=null
+        displayedApproval=null
         val trial=active ?: return
         active=null
-        val pkg=JSONObject(trial.payload).optString("package_name")
+        val now = SystemClock.elapsedRealtime()
+        val payloadJson = JSONObject(trial.payload)
+        val pkg=payloadJson.optString("package_name")
         val control=controls.getOrPut(pkg){Attempt()}
-        val session=JSONObject(trial.payload).optString("session_id")
-        val shortformApp = if (pkg == JevSettings.INSTAGRAM) ShortformApp.INSTAGRAM else ShortformApp.YOUTUBE
-        val curSwipes = SwipeDynamicsTracker.snapshot(shortformApp).totalSwipesInRun
+        val allControl=controls.getOrPut("ALL"){Attempt()}
+        val session=payloadJson.optString("session_id")
+        val allSessionId = tracker.states["ALL"]?.id ?: session
         if(action in setOf("LATER","NO_RESPONSE")) {
-            control.deferUntil=SystemClock.elapsedRealtime()+com.example.itv.domain.coaching.TestCoachingPolicy.JEV_REMINDER_MS
+            val deferUntil = now + com.example.itv.domain.coaching.TestCoachingPolicy.JEV_REMINDER_MS
+            control.deferUntil = deferUntil
             control.lastOutcome = action
-            control.lastOutcomeAt = SystemClock.elapsedRealtime()
-            control.lastOutcomeSwipes = curSwipes
-            control.resistanceStreak = (control.resistanceStreak + 1).coerceAtMost(5)
+            control.lastOutcomeAt = now
+            allControl.deferUntil = deferUntil
+            allControl.lastOutcome = action
+            allControl.lastOutcomeAt = now
         } else if(action in setOf("REST","DISMISS")) {
-            control.suppressedSession=session
+            control.suppressedSession = session
             control.lastOutcome = action
-            control.lastOutcomeAt = SystemClock.elapsedRealtime()
-            control.resistanceStreak = 0
+            control.lastOutcomeAt = now
+            allControl.suppressedSession = allSessionId
+            allControl.lastOutcome = action
+            allControl.lastOutcomeAt = now
         }
         persist()
         val receipt=displayReceipt
@@ -863,9 +1144,32 @@ class JevRuntime private constructor(context: Context) {
             it.deferUntil = SystemClock.elapsedRealtime() + 300_000L
             it.asked = false
         }
-        com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.resetSessionChain()
+        resetContentSwitchCounters()
+        resetProbability("MISSION_REST_SUCCESS")
         approval = null
         displayedApproval = null
+    }
+
+    /** 휴식 미션 성공 또는 3분 이상 자연 휴식 시 롱폼 전환 횟수와 숏폼 스와이프 수, 직전 Jev 개입 확률을 초기화합니다. */
+    private fun resetContentSwitchCounters() {
+        com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.resetSessionChain()
+        YoutubeProbe.resetSwipeCounts()
+        ReelsProbe.resetSwipeCounts()
+        resetProbability("CONTENT_SWITCH_RESET")
+    }
+
+    /** 세션 종료, 자연 휴식(화면 꺼짐 3분), 휴식 미션 완료 시 HUD 및 Jev 상태의 직전 확률과 카테고리 누적을 초기화합니다. */
+    fun resetProbability(reason: String = "RESET") {
+        com.example.itv.infrastructure.observation.SessionCategoryTracker.clear()
+        val cur = mutableState.value
+        mutableState.value = cur.copy(
+            probability = null,
+            lastProbabilityGap = null,
+            status = if (store.tokenConfigured.value && store.settings.value.collectionConsent) "첫 Jev 확률 측정 전" else cur.status
+        )
+        for (attempt in controls.values) {
+            attempt.lastGap = null
+        }
     }
     @Volatile var lastSuppressionReason: String? = null
         private set
@@ -886,21 +1190,26 @@ class JevRuntime private constructor(context: Context) {
     }
     private fun persist() {
         savedAt=SystemClock.elapsedRealtime()
-        val json=JSONObject().put("boot",bootId)
+        val json=JSONObject()
+            .put("boot",bootId)
+            .put("sessionCategories", com.example.itv.infrastructure.observation.SessionCategoryTracker.toJson())
         for((pkg,frame) in tracker.states) {
             val c=controls[pkg] ?: Attempt()
-            json.put(pkg,JSONObject().put("session",frame.id).put("total",frame.totalMs).put("entered",frame.entered)
+            json.put(pkg,JSONObject().put("session",frame.id).put("total",frame.totalMs)
+                .put("totalShortform",frame.totalShortformMs).put("totalMid",frame.totalMidMs).put("totalLow",frame.totalLowMs)
+                .put("entered",frame.entered)
                 .put("lastActiveWallMs",lastActiveWallMs[pkg] ?: 0L).put("lastActiveDate",lastActiveDate[pkg] ?: "")
-                .put("at",c.at).put("attemptTotal",c.total).put("asked",c.asked)
+                .put("at",c.at).put("attemptTotal",c.total).put("attemptRawTotal",c.total).put("asked",c.asked)
                 .put("suppressed",c.suppressedSession ?: "").put("deferUntil",c.deferUntil).put("attemptSession",c.lastSession ?: frame.id)
                 .put("dynInterval", c.dynamicIntervalSeconds).put("lastGap", c.lastGap ?: -1.0)
-                .put("lastOutcome", c.lastOutcome ?: "")
-                .put("lastOutcomeSwipes", c.lastOutcomeSwipes)
-                .put("resistanceStreak", c.resistanceStreak))
+                .put("lastOutcome", c.lastOutcome ?: ""))
         }
+        val serialized = json.toString()
+        if (serialized == lastPersistedJson) return
+        lastPersistedJson = serialized
         scope.launch {
             persistMutex.lock()
-            try { runCatching { store.writeControl("runtime",json.toString()) }.onFailure { store.notice.value="관측 상태 저장 실패" } }
+            try { runCatching { store.writeControl("runtime", serialized) }.onFailure { store.notice.value="관측 상태 저장 실패" } }
             finally { persistMutex.unlock() }
         }
     }
@@ -911,28 +1220,40 @@ class JevRuntime private constructor(context: Context) {
         now: Long = SystemClock.elapsedRealtime(),
         nowWall: Long = System.currentTimeMillis()
     ): JevAppSuppressionInfo {
-        val control = controls[pkg]
+        val pkgControl = controls[pkg]
+        val allControl = controls["ALL"]
         val frame = tracker.states[pkg]
+        val allFrame = tracker.states["ALL"]
         val currentSessionId = frame?.id
-        val isSuppressed = control?.suppressedSession != null && control.suppressedSession == currentSessionId
-        val isDeferred = (control?.deferUntil ?: 0L) > now
-        val isAsked = control?.asked == true
+        val allSessionId = allFrame?.id
+        val isPkgSuppressed = pkgControl?.suppressedSession != null && pkgControl.suppressedSession == currentSessionId
+        val isAllSuppressed = allControl?.suppressedSession != null && allControl.suppressedSession == allSessionId
+        val isSuppressed = isPkgSuppressed || isAllSuppressed
+        val effectiveDeferUntil = maxOf(pkgControl?.deferUntil ?: 0L, allControl?.deferUntil ?: 0L)
+        val isDeferred = effectiveDeferUntil > now
+        val cadenceControl = when {
+            allControl?.asked == true -> allControl
+            pkgControl?.asked == true -> pkgControl
+            else -> allControl ?: pkgControl
+        }
+        val isAsked = cadenceControl?.asked == true
 
-        val prevWall = lastActiveWallMs[pkg] ?: 0L
+        val prevWall = if (isAllSuppressed && !isPkgSuppressed) (lastActiveWallMs["ALL"] ?: 0L) else (lastActiveWallMs[pkg] ?: 0L)
         val awayWallMs = if (prevWall > 0L) maxOf(0L, nowWall - prevWall) else 0L
-        val awayMs = maxOf(frame?.awayMs ?: 0L, awayWallMs)
+        val frameAwayMs = if (isAllSuppressed && !isPkgSuppressed) (allFrame?.awayMs ?: 0L) else (frame?.awayMs ?: 0L)
+        val awayMs = maxOf(frameAwayMs, awayWallMs)
 
         val sessionResetRemainingSeconds = if (isSuppressed) {
             maxOf(0L, (JevSessionTracker.SESSION_TIMEOUT_MS - awayMs + 999L) / 1000L)
         } else null
 
         val deferRemainingSeconds = if (isDeferred) {
-            maxOf(0L, ((control?.deferUntil ?: 0L) - now + 999L) / 1000L)
+            maxOf(0L, (effectiveDeferUntil - now + 999L) / 1000L)
         } else null
 
-        val intervalSec = control?.dynamicIntervalSeconds ?: 300
+        val intervalSec = cadenceControl?.dynamicIntervalSeconds ?: 300
         val nextEvaluationInSeconds = if (isAsked && !isSuppressed && !isDeferred) {
-            maxOf(0L, (intervalSec * 1000L - (now - (control?.at ?: now)) + 999L) / 1000L)
+            maxOf(0L, (intervalSec * 1000L - (now - (cadenceControl?.at ?: now)) + 999L) / 1000L)
         } else null
 
         val statusText = when {
@@ -968,7 +1289,7 @@ class JevRuntime private constructor(context: Context) {
 
         return JevAppSuppressionInfo(
             packageName = pkg,
-            sessionId = currentSessionId,
+            sessionId = currentSessionId ?: allSessionId,
             isSuppressed = isSuppressed,
             isDeferred = isDeferred,
             isAsked = isAsked,
@@ -978,18 +1299,48 @@ class JevRuntime private constructor(context: Context) {
             nextEvaluationInSeconds = nextEvaluationInSeconds,
             dynamicIntervalSeconds = intervalSec,
             statusText = statusText,
-            lastProbabilityGap = control?.lastGap
+            lastProbabilityGap = cadenceControl?.lastGap
         )
+    }
+
+    /** Returns the most relevant active suppression/dynamic-interval info across all observed apps. */
+    fun latestSuppressionInfo(
+        now: Long = SystemClock.elapsedRealtime(),
+        nowWall: Long = System.currentTimeMillis()
+    ): JevAppSuppressionInfo {
+        if (controls["ALL"]?.asked == true ||
+            controls["ALL"]?.suppressedSession != null ||
+            (controls["ALL"]?.deferUntil ?: 0L) > now
+        ) {
+            return getAppSuppressionInfo("ALL", now, nowWall)
+        }
+        val lastPkg = lastObservedContext?.packageName
+        if (lastPkg != null && controls[lastPkg]?.asked == true) {
+            return getAppSuppressionInfo(lastPkg, now, nowWall)
+        }
+        val latestAskedPkg = controls.entries
+            .filter { it.value.asked }
+            .maxByOrNull { it.value.at }
+            ?.key
+        if (latestAskedPkg != null) {
+            return getAppSuppressionInfo(latestAskedPkg, now, nowWall)
+        }
+        if (lastPkg != null) {
+            return getAppSuppressionInfo(lastPkg, now, nowWall)
+        }
+        return getAppSuppressionInfo("ALL", now, nowWall)
     }
 
     /** Explicit operator action for a test run, never automatic on restart or settings edits. */
     fun resetTestObservation() {
         approval?.let { suppress(it.trial,"OPERATOR_RESET") };approval=null
-        com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.resetSessionChain()
+        resetContentSwitchCounters()
         tracker.states.clear();controls.clear();lastActiveWallMs.clear();lastActiveDate.clear();safeSince=null;lastObservedContext=null;persist()
         mutableState.value=JevLiveState("테스트 관측 상태 초기화 · 재관측 필요")
     }
     companion object {
+        const val FOREGROUND_FRESHNESS_MS = 4000L
+        const val NETWORK_ERROR_BACKOFF_MS = 30_000L
         const val SHORTFORM_TRANSITION_TIMEOUT_MS = 90_000L
         @Volatile private var instance: JevRuntime?=null
         fun get(context: Context)=instance ?: synchronized(this) { instance ?: JevRuntime(context.applicationContext).also { instance=it } }

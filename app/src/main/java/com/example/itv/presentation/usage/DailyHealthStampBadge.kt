@@ -15,27 +15,36 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.util.LruCache
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.itv.domain.records.DailyHealthTier
 import com.example.itv.presentation.components.ItvGreen
@@ -86,21 +95,65 @@ internal fun DailyHealthStampBadge(
     onSelectedSurface: Boolean = false,
     tiltDegrees: Float = 0f,
     reactionPhase: Float = 0f,
-    character: StampCharacterSpec = StampCharacterRegistry.default
+    character: StampCharacterSpec = StampCharacterRegistry.default,
+    preloadedOutlineBitmap: ImageBitmap? = null
 ) {
-    val context = LocalContext.current
-    val outlineBitmap by produceState(
-        initialValue = StampCharacterBitmapCache.getCachedMonochromeOutline(character.id),
-        key1 = context,
-        key2 = character.id
-    ) {
-        if (value == null) {
+    val cachedOutline = preloadedOutlineBitmap ?: remember(character.id) {
+        StampCharacterBitmapCache.getCachedMonochromeOutline(character.id)
+    }
+    val outlineBitmap: ImageBitmap? = if (cachedOutline != null) {
+        cachedOutline
+    } else {
+        val context = LocalContext.current
+        val loaded by produceState<ImageBitmap?>(
+            initialValue = null,
+            key1 = context,
+            key2 = character.id
+        ) {
             value = withContext(Dispatchers.Default) {
                 StampCharacterBitmapCache.getMonochromeOutline(context, character)
             }
         }
+        loaded
     }
     val ink = stampInkColor(tier, onSelectedSurface)
+    val p = reactionPhase.coerceIn(0f, 1f)
+
+    // Fast static bitmap cache path: all 37+ resting stamps on the calendar share ~10 tiny cached bitmaps
+    // -> 1 GPU drawImage call per stamp, ZERO Path/Stroke/ColorFilter allocations during scroll!
+    if (p <= 0.001f && tier != DailyHealthTier.NO_DATA && tier != DailyHealthTier.IN_PROGRESS) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .drawWithCache {
+                    val wPx = this.size.width.roundToInt().coerceAtLeast(1)
+                    val hPx = this.size.height.roundToInt().coerceAtLeast(1)
+                    val baked = StaticStampBitmapCache.getOrCreate(
+                        character = character,
+                        tier = tier,
+                        ink = ink,
+                        outlineBitmap = outlineBitmap,
+                        widthPx = wPx,
+                        heightPx = hPx,
+                        density = this,
+                        layoutDirection = layoutDirection
+                    )
+                    val dstSize = IntSize(wPx, hPx)
+                    onDrawBehind {
+                        if (tiltDegrees != 0f) {
+                            rotate(degrees = tiltDegrees, pivot = center) {
+                                drawImage(image = baked, dstSize = dstSize)
+                            }
+                        } else {
+                            drawImage(image = baked, dstSize = dstSize)
+                        }
+                    }
+                }
+        )
+        return
+    }
+
+    val tintFilter = remember(ink) { ColorFilter.tint(ink) }
 
     Canvas(modifier = modifier.size(size)) {
         if (tier == DailyHealthTier.NO_DATA) return@Canvas
@@ -109,7 +162,6 @@ internal fun DailyHealthStampBadge(
             return@Canvas
         }
 
-        val p = reactionPhase.coerceIn(0f, 1f)
         val isAnimating = p > 0.001f
 
         // Compute whole-face motion offsets for the post-stamp reaction phase
@@ -161,11 +213,56 @@ internal fun DailyHealthStampBadge(
             drawRealCharacterStamp(
                 tier = tier,
                 ink = ink,
+                tintFilter = tintFilter,
                 outlineBitmap = outlineBitmap,
                 character = character,
                 reactionPhase = p
             )
         }
+    }
+}
+
+/**
+ * In-memory LRU cache of pre-rasterized static rubber-stamp badges (typically ~10 entries, <500 KB total).
+ * Shared across all calendar day cells, tally badges, and test bar items so scrolling requires zero vector path work.
+ */
+private object StaticStampBitmapCache {
+    private val cache = LruCache<String, ImageBitmap>(40)
+    private val drawScope = CanvasDrawScope()
+
+    fun getOrCreate(
+        character: StampCharacterSpec,
+        tier: DailyHealthTier,
+        ink: Color,
+        outlineBitmap: ImageBitmap?,
+        widthPx: Int,
+        heightPx: Int,
+        density: Density,
+        layoutDirection: LayoutDirection
+    ): ImageBitmap {
+        val key = "${character.id}|${tier.name}|${ink.toArgb()}|${widthPx}x${heightPx}|${outlineBitmap != null}"
+        cache.get(key)?.let { return it }
+
+        val bitmap = ImageBitmap(widthPx, heightPx, ImageBitmapConfig.Argb8888)
+        val canvas = ComposeCanvas(bitmap)
+        val tintFilter = ColorFilter.tint(ink)
+        drawScope.draw(
+            density = density,
+            layoutDirection = layoutDirection,
+            canvas = canvas,
+            size = Size(widthPx.toFloat(), heightPx.toFloat())
+        ) {
+            drawRealCharacterStamp(
+                tier = tier,
+                ink = ink,
+                tintFilter = tintFilter,
+                outlineBitmap = outlineBitmap,
+                character = character,
+                reactionPhase = 0f
+            )
+        }
+        cache.put(key, bitmap)
+        return bitmap
     }
 }
 
@@ -254,6 +351,7 @@ internal fun SlammablePuppyStamp(
 private fun DrawScope.drawRealCharacterStamp(
     tier: DailyHealthTier,
     ink: Color,
+    tintFilter: ColorFilter,
     outlineBitmap: ImageBitmap?,
     character: StampCharacterSpec,
     reactionPhase: Float
@@ -277,14 +375,14 @@ private fun DrawScope.drawRealCharacterStamp(
             image = outlineBitmap,
             dstOffset = IntOffset(imgLeft.roundToInt(), imgTop.roundToInt()),
             dstSize = IntSize(imgW.roundToInt().coerceAtLeast(1), imgH.roundToInt().coerceAtLeast(1)),
-            colorFilter = ColorFilter.tint(ink)
+            colorFilter = tintFilter
         )
     } else {
         drawFallbackHeadOutline(imgLeft, imgTop, imgW, imgH, ink)
     }
 
-    val lineW = (imgW * 0.042f).coerceAtLeast(1.25f)
-    val thinW = (imgW * 0.032f).coerceAtLeast(1.0f)
+    val lineW = (imgW * 0.064f).coerceAtLeast(2.1f)
+    val thinW = (imgW * 0.050f).coerceAtLeast(1.65f)
     val stroke = Stroke(width = lineW, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val thinStroke = Stroke(width = thinW, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
@@ -292,8 +390,8 @@ private fun DrawScope.drawRealCharacterStamp(
     val noseCenter = pt(0.515f, 0.612f)
     drawOval(
         color = ink,
-        topLeft = Offset(noseCenter.x - imgW * 0.036f, noseCenter.y - imgH * 0.026f),
-        size = Size(imgW * 0.072f, imgH * 0.052f)
+        topLeft = Offset(noseCenter.x - imgW * 0.044f, noseCenter.y - imgH * 0.032f),
+        size = Size(imgW * 0.088f, imgH * 0.064f)
     )
 
     val isAnim = reactionPhase > 0.001f
@@ -363,7 +461,7 @@ private fun DrawScope.drawRealCharacterStamp(
 
         DailyHealthTier.SILVER -> {
             // 2단계: 기분 좋게 웃는 얼굴 (동글 반짝 눈 + 귀여운 w 미소)
-            val eyeRadius = (imgW * 0.032f).coerceAtLeast(1.3f)
+            val eyeRadius = (imgW * 0.042f).coerceAtLeast(1.8f)
             drawCircle(color = ink, radius = eyeRadius, center = pt(0.405f, 0.515f))
             drawCircle(color = ink, radius = eyeRadius, center = pt(0.625f, 0.515f))
 
@@ -390,7 +488,7 @@ private fun DrawScope.drawRealCharacterStamp(
             drawLine(ink, pt(0.355f, 0.455f), pt(0.445f, 0.415f), thinW, StrokeCap.Round)
             drawLine(ink, pt(0.675f, 0.455f), pt(0.585f, 0.415f), thinW, StrokeCap.Round)
 
-            val eyeRadius = (imgW * 0.030f).coerceAtLeast(1.2f)
+            val eyeRadius = (imgW * 0.040f).coerceAtLeast(1.7f)
             drawCircle(color = ink, radius = eyeRadius, center = pt(0.405f, 0.525f))
             drawCircle(color = ink, radius = eyeRadius, center = pt(0.625f, 0.525f))
 
@@ -765,7 +863,7 @@ private fun DrawScope.drawFallbackHeadOutline(
     imgH: Float,
     ink: Color
 ) {
-    val stroke = Stroke(width = (imgW * 0.042f).coerceAtLeast(1.3f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val stroke = Stroke(width = (imgW * 0.064f).coerceAtLeast(2.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
     fun pt(nx: Float, ny: Float) = Offset(imgLeft + nx * imgW, imgTop + ny * imgH)
     val head = Path().apply {
         moveTo(pt(0.28f, 0.25f).x, pt(0.28f, 0.25f).y)
@@ -781,7 +879,7 @@ private fun DrawScope.drawInProgressStamp(ink: Color) {
     val w = size.width
     val center = Offset(w * 0.5f, w * 0.5f)
     val radius = w * 0.34f
-    val strokeW = (w * 0.065f).coerceAtLeast(1.3f)
+    val strokeW = (w * 0.088f).coerceAtLeast(2.0f)
 
     drawCircle(
         color = ink.copy(alpha = 0.72f),

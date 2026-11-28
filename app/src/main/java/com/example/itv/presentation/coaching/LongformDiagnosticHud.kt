@@ -1,11 +1,14 @@
 package com.example.itv.presentation.coaching
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -17,31 +20,40 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.example.itv.R
-import com.example.itv.domain.coaching.UserPosture
+import com.example.itv.domain.jev.JevCandidatePolicy
 import com.example.itv.domain.jev.JevSettings
+import com.example.itv.infrastructure.jev.JevFeature
 import com.example.itv.infrastructure.jev.JevObservationHub
+import com.example.itv.infrastructure.jev.JevRuntime
 import com.example.itv.infrastructure.observation.AudioPipelineKind
 import com.example.itv.infrastructure.observation.GeneralAppTracker
 import com.example.itv.infrastructure.observation.InferredAppCategory
 import com.example.itv.infrastructure.observation.InterventionEligibility
-import com.example.itv.infrastructure.observation.LightAndBrightnessTracker
 import com.example.itv.infrastructure.observation.accessibility.WritingGuard
 import com.example.itv.infrastructure.observation.instagram.InstagramScreenMode
 import com.example.itv.infrastructure.observation.instagram.InstagramTracker
+import com.example.itv.domain.records.ShortformApp
+import com.example.itv.infrastructure.observation.SessionCategoryTracker
+import com.example.itv.infrastructure.observation.SwipeDynamicsTracker
 import com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker
+import com.example.itv.infrastructure.observation.youtube.YoutubeProbe
 import com.example.itv.infrastructure.observation.youtube.YoutubeWatchMode
+import com.example.itv.presentation.components.PuppyMood
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
  * YouTube, Instagram 및 휴대폰의 모든 앱 화면 위에서 실시간 감지 상태
- * (앱 카테고리 확정, 게임/영상/음성 오디오 파이프라인, 앱 내 세부 화면, 시청/체류 시간, 개입 가능/불가 환경 판정)를
+ * (앱 카테고리 확정, 게임/영상/음성 오디오 파이프라인, 앱 내 세부 화면, 시청/체류 시간, 세션 카테고리별 누적 시간)를
  * 확인할 수 있는 드래그 가능한 플로팅 HUD 위젯.
  *
  * - 기본 상태: 우리 앱(ITV) 아이콘 모양의 작은 플로팅 버튼으로 떠 있어 화면을 가리지 않음
@@ -67,8 +79,50 @@ object LongformDiagnosticHud {
     private var titleText: TextView? = null
     private var basisText: TextView? = null
     private var timerText: TextView? = null
-    private var eligibilityText: TextView? = null
-    private var eventText: TextView? = null
+    private var categoryUsageText: TextView? = null
+    private var totalUsageText: TextView? = null
+    private var jevProbText: TextView? = null
+
+    private var lastAppliedIconKey: String? = null
+    private var lastAppliedStatusColor: Int? = null
+    private var lastOutsideObserveElapsed: Long = 0L
+    private var outsideTouchWatchEnabled: Boolean = true
+    @Volatile private var dormantOwnAppRendered: Boolean = false
+    private var lastAppContext: Context? = null
+    private var cachedPowerManager: PowerManager? = null
+    private var cachedKeyguardManager: KeyguardManager? = null
+
+    fun notifyOwnAppExited() {
+        dormantOwnAppRendered = false
+        val appCtx = lastAppContext ?: return
+        if (!isShowing) return
+        scope?.launch {
+            if (isShowing) {
+                renderHud(appCtx)
+            }
+        }
+    }
+
+    private fun TextView?.setTextIfChanged(newText: CharSequence) {
+        if (this != null && this.text?.toString() != newText.toString()) {
+            this.text = newText
+        }
+    }
+
+    private fun TextView?.setTextColorIfChanged(color: Int) {
+        if (this != null && this.currentTextColor != color) {
+            this.setTextColor(color)
+        }
+    }
+
+    private fun TextView?.setVisibilityIfChanged(vis: Int) {
+        if (this != null && this.visibility != vis) {
+            this.visibility = vis
+        }
+    }
+
+    var previewMoodOverride: PuppyMood? = null
+        private set
 
     var isShowing: Boolean = false
         private set
@@ -79,11 +133,26 @@ object LongformDiagnosticHud {
     var isSleeping: Boolean = false
         private set
 
+    var currentProbabilityMood: PuppyMood? = null
+        private set
+
+    /**
+     * 테스트/미리보기용으로 5단계 표정을 강제 지정하거나 해제(null)합니다.
+     */
+    fun setPreviewMoodOverride(context: Context, mood: PuppyMood?) {
+        previewMoodOverride = mood
+        lastAppliedIconKey = null
+        if (isShowing) {
+            renderHud(context.applicationContext)
+        }
+    }
+
     /**
      * 야간 연속 사용 예산 초과 시 눈 감은 강아지(수면) 얼굴로 아이콘 및 테마를 전환합니다.
      */
     fun setSleepingState(sleeping: Boolean) {
         isSleeping = sleeping
+        lastAppliedIconKey = null
         val icon = collapsedIconImageView
         val mini = miniIconImageView
         val statusDot = collapsedStatusDotDrawable
@@ -92,20 +161,35 @@ object LongformDiagnosticHud {
         if (sleeping) {
             icon?.setImageResource(R.drawable.itv_motion_sleep)
             mini?.setImageResource(R.drawable.itv_motion_sleep)
+            lastAppliedIconKey = "SLEEP"
             val sleepColor = Color.parseColor("#B197FC")
-            statusDot?.setColor(sleepColor)
-            border?.setStroke((2.5f * density).toInt(), sleepColor)
+            if (lastAppliedStatusColor != sleepColor) {
+                statusDot?.setColor(sleepColor)
+                border?.setStroke((2.5f * density).toInt(), sleepColor)
+                lastAppliedStatusColor = sleepColor
+            }
             if (isExpanded) {
-                modeText?.text = "🌙 취침 권장 시간 초과 (휴식 대기)"
-                modeText?.setTextColor(sleepColor)
+                modeText.setTextIfChanged("🌙 취침 권장 시간 초과 (휴식 대기)")
+                modeText.setTextColorIfChanged(sleepColor)
             }
         } else {
-            if (defaultAppIconDrawable != null) {
+            val ctx = rootContainer?.context?.applicationContext
+            if (ctx != null && isShowing) {
+                renderHud(ctx)
+            } else if (ctx != null) {
+                val fallbackMood = previewMoodOverride ?: PuppyMood.BRIGHT
+                val bmp = HudPuppyFaceRenderer.getFaceBitmap(ctx, fallbackMood)
+                icon?.setImageBitmap(bmp)
+                mini?.setImageBitmap(bmp)
+                lastAppliedIconKey = "MOOD_${fallbackMood.name}"
+            } else if (defaultAppIconDrawable != null) {
                 icon?.setImageDrawable(defaultAppIconDrawable)
                 mini?.setImageDrawable(defaultAppIconDrawable)
+                lastAppliedIconKey = "DEFAULT"
             } else {
                 icon?.setImageResource(R.drawable.itv_puppy_face)
                 mini?.setImageResource(R.drawable.itv_puppy_face)
+                lastAppliedIconKey = "DEFAULT"
             }
         }
     }
@@ -113,22 +197,68 @@ object LongformDiagnosticHud {
     private fun formatDurationSec(sec: Long): String =
         if (sec >= 60) "${sec / 60}분 ${sec % 60}초" else "${sec}초"
 
-    private fun shortPostureLabel(posture: UserPosture): String = when (posture) {
-        UserPosture.SITTING_OR_STANDING -> "정면파지"
-        UserPosture.LYING_DOWN -> "누움/수평"
-        UserPosture.TABLE_OR_DESK -> "책상거치"
-        UserPosture.FACEDOWN -> "엎어둠"
-        UserPosture.UNKNOWN -> "측정중"
+    fun isOverlayPermissionGranted(context: Context): Boolean =
+        Settings.canDrawOverlays(context)
+
+    fun isAccessibilityPermissionGranted(context: Context): Boolean {
+        return try {
+            val enabled = Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                0
+            ) == 1
+            if (!enabled) return false
+            val services = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+            if (services != null) {
+                services.contains(context.packageName)
+            } else {
+                WritingGuard.connected
+            }
+        } catch (_: Exception) {
+            WritingGuard.connected
+        }
+    }
+
+    fun hasRequiredPermissions(context: Context): Boolean =
+        isOverlayPermissionGranted(context) && isAccessibilityPermissionGranted(context)
+
+    fun missingPermissionSummary(context: Context): String {
+        val overlayOk = isOverlayPermissionGranted(context)
+        val accessOk = isAccessibilityPermissionGranted(context)
+        return when {
+            !overlayOk && !accessOk -> "접근성 서비스와 다른 앱 위에 표시 권한을 모두 켜야 HUD를 사용할 수 있습니다."
+            !accessOk -> "접근성 서비스 권한을 켜야 HUD를 사용할 수 있습니다."
+            !overlayOk -> "다른 앱 위에 표시 권한을 켜야 HUD를 사용할 수 있습니다."
+            else -> ""
+        }
+    }
+
+    fun hideIfPermissionsRevoked(context: Context): Boolean {
+        if (isShowing && !hasRequiredPermissions(context)) {
+            hide()
+            return true
+        }
+        return false
     }
 
     @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
     fun show(context: Context): Boolean {
+        if (!hasRequiredPermissions(context)) {
+            if (isShowing) hide()
+            return false
+        }
         if (isShowing) return true
-        if (!Settings.canDrawOverlays(context)) return false
 
         val appCtx = context.applicationContext
         val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
         windowManager = wm
+        cachedPowerManager = appCtx.getSystemService(PowerManager::class.java)
+        cachedKeyguardManager = appCtx.getSystemService(KeyguardManager::class.java)
+        lastAppliedStatusColor = if (isSleeping) Color.parseColor("#B197FC") else Color.parseColor("#48C774")
+        lastOutsideObserveElapsed = 0L
 
         val dp = appCtx.resources.displayMetrics.density
         fun Int.dp(): Int = (this * dp).toInt()
@@ -179,13 +309,14 @@ object LongformDiagnosticHud {
             }
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.CENTER_CROP
             if (isSleeping) {
                 setImageResource(R.drawable.itv_motion_sleep)
-            } else if (appIconDrawable != null) {
-                setImageDrawable(appIconDrawable)
+                lastAppliedIconKey = "SLEEP"
             } else {
-                setImageResource(R.drawable.itv_puppy_face)
+                val initialMood = previewMoodOverride ?: PuppyMood.BRIGHT
+                setImageBitmap(HudPuppyFaceRenderer.getFaceBitmap(appCtx, initialMood))
+                lastAppliedIconKey = "MOOD_${initialMood.name}"
             }
         }
         collapsedIconImageView = iconImage
@@ -255,16 +386,21 @@ object LongformDiagnosticHud {
         }
 
         val miniIcon = ImageView(appCtx).apply {
-            layoutParams = LinearLayout.LayoutParams(18.dp(), 18.dp()).apply {
+            layoutParams = LinearLayout.LayoutParams(20.dp(), 20.dp()).apply {
                 rightMargin = 6.dp()
             }
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#EAF5EF"))
+            }
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+            scaleType = ImageView.ScaleType.CENTER_CROP
             if (isSleeping) {
                 setImageResource(R.drawable.itv_motion_sleep)
-            } else if (appIconDrawable != null) {
-                setImageDrawable(appIconDrawable)
             } else {
-                setImageResource(R.drawable.itv_puppy_face)
+                val initialMood = previewMoodOverride ?: PuppyMood.BRIGHT
+                setImageBitmap(HudPuppyFaceRenderer.getFaceBitmap(appCtx, initialMood))
             }
         }
         miniIconImageView = miniIcon
@@ -337,26 +473,39 @@ object LongformDiagnosticHud {
         }
         card.addView(timerText)
 
-        // 2-5. 개입 가능 환경 vs 개입 불가 환경 + 센서(자세/조도) 판정 줄
-        eligibilityText = TextView(appCtx).apply {
+        // 2-5. 앱 카테고리별 누적 사용량 줄
+        categoryUsageText = TextView(appCtx).apply {
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#81D4FA"))
+            text = "📊 카테고리: 집계 대기 중"
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, 1.dp(), 0, 2.dp())
+        }
+        card.addView(categoryUsageText)
+
+        // 2-6. 세션 총 사용시간 (실제 물리 총 시간 + 3단계 가중치 환산 시간)
+        totalUsageText = TextView(appCtx).apply {
             textSize = 11f
-            setTextColor(Color.parseColor("#48C774"))
-            text = "개입 환경 판정 대기 중"
+            setTextColor(Color.parseColor("#FFD54F"))
+            text = "⏱ 총 사용: 0초"
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(0, 1.dp(), 0, 2.dp())
         }
-        card.addView(eligibilityText)
+        card.addView(totalUsageText)
 
-        // 2-6. 최근 전환 이벤트 한 줄 요약
-        eventText = TextView(appCtx).apply {
-            textSize = 10f
-            setTextColor(Color.parseColor("#99E6B8"))
-            text = "최근 이벤트: 없음"
+        // 2-7. Jev 확률 vs 우리 앱 기준 확률 차이 및 5단계 표정 상태 줄
+        jevProbText = TextView(appCtx).apply {
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#B0BEC5"))
+            text = ""
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, 1.dp(), 0, 2.dp())
+            visibility = View.GONE
         }
-        card.addView(eventText)
+        card.addView(jevProbText)
 
         expandedView = card
 
@@ -401,11 +550,18 @@ object LongformDiagnosticHud {
         val dragAndTapListener = View.OnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_OUTSIDE -> {
-                    // HUD 바깥 영역(게임 화면, 영상, 일반 앱 화면)을 사용자가 터치함!
-                    // 게임에 터치 이벤트를 전혀 방해하지 않으면서 O(1)로 조작 발생을 즉시 기록하고 HUD 색상을 즉시 갱신
-                    GeneralAppTracker.onUserInteraction()
                     val fg = JevObservationHub.foregroundPackage
-                    if (!fg.isNullOrBlank()) {
+                    // ITV 앱 내부(홈 캘린더 스크롤 등)에서는 터치할 때마다 HUD 갱신/관측을 실행하지 않아 스크롤 끊김 원천 차단
+                    if (fg.isNullOrBlank() || fg == appCtx.packageName) {
+                        return@OnTouchListener false
+                    }
+                    // 게임 등 외부 앱의 조작 타이머만 O(1)로 즉시 기록
+                    GeneralAppTracker.onUserInteraction()
+                    val now = SystemClock.elapsedRealtime()
+                    val isGame = GeneralAppTracker.snapshot.value.category == InferredAppCategory.GAME
+                    // 게임이거나 HUD가 펼쳐진 상태에서 최소 500ms 간격으로만 즉시 관측·갱신 (유튜브/인스타 스크롤 중 프레임 스파이크 방지)
+                    if ((isGame || isExpanded) && now - lastOutsideObserveElapsed >= 500L) {
+                        lastOutsideObserveElapsed = now
                         GeneralAppTracker.onObserve(appCtx, fg)
                         renderHud(appCtx)
                     }
@@ -431,11 +587,15 @@ object LongformDiagnosticHud {
                         val metrics = appCtx.resources.displayMetrics
                         val viewW = root.width.takeIf { it > 0 } ?: 52.dp()
                         val viewH = root.height.takeIf { it > 0 } ?: 52.dp()
-                        params.x = (initialX + dx).coerceIn(0, (metrics.widthPixels - viewW).coerceAtLeast(0))
-                        params.y = (initialY + dy).coerceIn(0, (metrics.heightPixels - viewH).coerceAtLeast(0))
-                        try {
-                            wm.updateViewLayout(root, params)
-                        } catch (_: Exception) {}
+                        val nextX = (initialX + dx).coerceIn(0, (metrics.widthPixels - viewW).coerceAtLeast(0))
+                        val nextY = (initialY + dy).coerceIn(0, (metrics.heightPixels - viewH).coerceAtLeast(0))
+                        if (nextX != params.x || nextY != params.y) {
+                            params.x = nextX
+                            params.y = nextY
+                            try {
+                                wm.updateViewLayout(root, params)
+                            } catch (_: Exception) {}
+                        }
                     }
                     true
                 }
@@ -464,13 +624,71 @@ object LongformDiagnosticHud {
             return false
         }
 
-        // 가벼운 UI 갱신 루프 (이미 수집된 메모리 내 StateFlow 값만 읽어 표시하므로 추가 배터리 소모 0)
+        // 가벼운 UI 갱신 루프 (dirty-check로 실제 변경이 없으면 오버레이 리드로우 0회)
+        outsideTouchWatchEnabled = true
+        dormantOwnAppRendered = false
+        lastAppContext = appCtx
         scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         scope?.launch {
             while (isActive) {
-                renderHud(appCtx)
-                // 아이콘으로 접혀 있을 때는 갱신 주기를 800ms로 늦춰 더욱 가볍게 유지
-                delay(if (isExpanded) 400L else 800L)
+                if (!hasRequiredPermissions(appCtx)) {
+                    hide()
+                    break
+                }
+                val inOwnApp = WritingGuard.inAppForeground ||
+                    JevObservationHub.foregroundPackage == appCtx.packageName
+                // ITV 내부 화면(홈/캘린더 스크롤 등)에서는 FLAG_WATCH_OUTSIDE_TOUCH 자체를 꺼서
+                // 모든 터치마다 InputDispatcher -> HUD 오버레이 IPC(ACTION_OUTSIDE)가 발생하지 않도록 차단
+                val shouldWatchOutside = !inOwnApp
+                if (outsideTouchWatchEnabled != shouldWatchOutside) {
+                    outsideTouchWatchEnabled = shouldWatchOutside
+                    val curParams = layoutParams
+                    val curRoot = rootContainer
+                    val curWm = windowManager
+                    if (curParams != null && curRoot != null && curWm != null) {
+                        curParams.flags = if (shouldWatchOutside) {
+                            curParams.flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        } else {
+                            curParams.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
+                        }
+                        try { curWm.updateViewLayout(curRoot, curParams) } catch (_: Exception) {}
+                    }
+                }
+                if (inOwnApp && !isExpanded) {
+                    // ITV 내부에서 접힌 작은 아이콘 상태일 때는 최초 1회만 그린 뒤
+                    // 메인 스레드 currentEvaluationContext() / Binder IPC / 재드로우를 완전히 생략
+                    if (!dormantOwnAppRendered) {
+                        renderHud(appCtx)
+                        dormantOwnAppRendered = true
+                    }
+                } else {
+                    dormantOwnAppRendered = false
+                    renderHud(appCtx)
+                }
+                val intervalMs = when {
+                    inOwnApp && !isExpanded -> 3000L
+                    inOwnApp && isExpanded -> 1000L
+                    isExpanded -> 500L
+                    else -> 1000L
+                }
+                delay(intervalMs)
+            }
+        }
+        // 실제 Jev 호출로 새 확률이 도착하면 주기 대기 없이 즉시(0ms 지연) 표정·퍼센트 갱신
+        scope?.launch {
+            try {
+                JevRuntime.get(appCtx).state
+                    .map { it.probability }
+                    .drop(1)
+                    .distinctUntilChanged()
+                    .collect {
+                        if (isShowing) {
+                            dormantOwnAppRendered = false
+                            renderHud(appCtx)
+                        }
+                    }
+            } catch (_: Exception) {
+                // JevRuntime 미초기화 환경 무시
             }
         }
 
@@ -505,6 +723,7 @@ object LongformDiagnosticHud {
         }
 
         if (expand) {
+            dormantOwnAppRendered = false
             renderHud(appCtx)
         }
     }
@@ -513,11 +732,8 @@ object LongformDiagnosticHud {
     private fun renderHud(appCtx: Context) {
         val fgPkg = JevObservationHub.foregroundPackage
         val yt = YoutubeLongformTracker.snapshot.value
-        val ytEvent = YoutubeLongformTracker.history.value.firstOrNull()
         val ig = InstagramTracker.snapshot.value
-        val igEvent = InstagramTracker.history.value.firstOrNull()
         val gen = GeneralAppTracker.snapshot.value
-        val genEvent = GeneralAppTracker.history.value.firstOrNull()
         val guardReason = WritingGuard.blockReason()
         val isWritingBlocked = guardReason != null && !guardReason.startsWith("ITV 내부")
 
@@ -551,28 +767,115 @@ object LongformDiagnosticHud {
             }
         }
 
-        val dp = appCtx.resources.displayMetrics.density
-        collapsedBorderDrawable?.setStroke((2.5f * dp).toInt(), statusColor)
-        collapsedStatusDotDrawable?.setColor(statusColor)
-
-        if (isSleeping) {
-            collapsedIconImageView?.setImageResource(R.drawable.itv_motion_sleep)
-            miniIconImageView?.setImageResource(R.drawable.itv_motion_sleep)
+        if (lastAppliedStatusColor != statusColor) {
+            val dp = appCtx.resources.displayMetrics.density
+            collapsedBorderDrawable?.setStroke((2.5f * dp).toInt(), statusColor)
+            collapsedStatusDotDrawable?.setColor(statusColor)
+            lastAppliedStatusColor = statusColor
         }
 
-        // 아이콘으로 접혀 있는 상태라면 텍스트 뷰 렌더링 생략 (배터리 절약)
-        if (!isExpanded) return
-
-        val ambient = try {
-            LightAndBrightnessTracker.getInstance(appCtx).snapshot.value
-        } catch (_: Exception) {
+        // Jev 확률 vs 우리 앱 보정 기준 확률 차이에 따른 5단계 표정 계산 (앱 내 테스트 창과 동일한 단일 기준 컨텍스트 사용)
+        val jevRuntime = if (JevFeature.available()) runCatching { JevRuntime.get(appCtx) }.getOrNull() else null
+        val jevEnabled = jevRuntime?.enabled == true
+        val jevState = jevRuntime?.state?.value
+        val jevSettings = jevRuntime?.store?.settings?.value
+        val jevProb = jevState?.probability
+        val evalCtx = if (jevEnabled) jevRuntime.currentEvaluationContext() else null
+        val effThreshold = jevSettings?.let {
+            JevCandidatePolicy.effectiveThreshold(it, evalCtx)
+        }
+        val liveProbabilityMood = if (jevEnabled && jevProb != null && effThreshold != null) {
+            resolveHudMoodForProbabilityGap(jevProb, effThreshold)
+        } else {
             null
         }
-        val sensorSuffix = if (ambient != null) {
-            val postureStr = shortPostureLabel(ambient.posture)
-            val luxStr = ambient.lux?.toInt()?.let { "${it}lx" } ?: ""
-            if (luxStr.isNotEmpty()) " · $postureStr/$luxStr" else " · $postureStr"
-        } else ""
+        // 기본 표정은 1단계 해맑(BRIGHT)으로 시작하고, Jev 확률이 측정되면 차이에 따라 5단계 자동 전환
+        val activeMood = previewMoodOverride ?: liveProbabilityMood ?: PuppyMood.BRIGHT
+        currentProbabilityMood = activeMood
+
+        // 아이콘 우선순위: 1) 야간 수면 대기(isSleeping) -> 2) 5단계 표정(기본 BRIGHT / 실시간 Jev 차이 / 테스트)
+        if (isSleeping) {
+            if (lastAppliedIconKey != "SLEEP") {
+                collapsedIconImageView?.setImageResource(R.drawable.itv_motion_sleep)
+                miniIconImageView?.setImageResource(R.drawable.itv_motion_sleep)
+                lastAppliedIconKey = "SLEEP"
+            }
+        } else {
+            val key = "MOOD_${activeMood.name}"
+            if (lastAppliedIconKey != key) {
+                val faceBitmap = HudPuppyFaceRenderer.getFaceBitmap(appCtx, activeMood)
+                collapsedIconImageView?.setImageBitmap(faceBitmap)
+                miniIconImageView?.setImageBitmap(faceBitmap)
+                lastAppliedIconKey = key
+            }
+        }
+
+        // HUD가 아이콘으로 접혀 있는 상태에서도 카테고리별 누적 사용 시간은 끊기지 않고 계속 집계한다.
+        val pm = cachedPowerManager ?: appCtx.getSystemService(PowerManager::class.java).also { cachedPowerManager = it }
+        val km = cachedKeyguardManager ?: appCtx.getSystemService(KeyguardManager::class.java).also { cachedKeyguardManager = it }
+        val isUnlockedNow = (pm?.isInteractive == true) && (km?.isKeyguardLocked != true)
+        val isOwnOrSystemPkg = fgPkg != null && (
+            fgPkg == appCtx.packageName ||
+            fgPkg.startsWith("com.team.itv") ||
+            fgPkg.startsWith("com.example.itv") ||
+            JevSettings.isLauncherPackage(fgPkg) ||
+            JevSettings.isExcludedSystemPackage(fgPkg)
+        )
+        SessionCategoryTracker.observe(
+            nowElapsed = SystemClock.elapsedRealtime(),
+            isUnlocked = isUnlockedNow,
+            fgPkg = fgPkg,
+            paused = isUnlockedNow && isOwnOrSystemPkg
+        )
+
+        // 아이콘으로 접혀 있는 상태라면 텍스트 뷰 렌더링만 생략 (배터리 절약)
+        if (!isExpanded) return
+
+        // 펼침 카드 내 Jev 확률 vs 우리 앱 기준 확률 차이 표시 갱신
+        when {
+            previewMoodOverride != null -> {
+                val m = previewMoodOverride!!
+                jevProbText.setVisibilityIfChanged(View.VISIBLE)
+                jevProbText.setTextIfChanged("🐾 HUD 테스트: ${HudPuppyFaceRenderer.stageLabel(m)} (${HudPuppyFaceRenderer.gapRangeLabel(m)})")
+                jevProbText.setTextColorIfChanged(HudPuppyFaceRenderer.accentColorInt(m))
+            }
+            jevEnabled && jevProb != null && effThreshold != null && liveProbabilityMood != null -> {
+                val jevTenths = com.example.itv.domain.jev.JevPercentFormat.toTenthsPct(jevProb)
+                val thrTenths = com.example.itv.domain.jev.JevPercentFormat.toTenthsPct(effThreshold)
+                val gapTenths = thrTenths - jevTenths
+                val jevStr = com.example.itv.domain.jev.JevPercentFormat.formatTenths(jevTenths)
+                val thrStr = com.example.itv.domain.jev.JevPercentFormat.formatTenths(thrTenths)
+                val gapDesc = when {
+                    gapTenths > 0 -> "여유 ${com.example.itv.domain.jev.JevPercentFormat.formatTenths(gapTenths)}%p"
+                    gapTenths == 0 -> "기준 도달 0%p"
+                    else -> "초과 +${com.example.itv.domain.jev.JevPercentFormat.formatTenths(-gapTenths)}%p"
+                }
+                jevProbText.setVisibilityIfChanged(View.VISIBLE)
+                jevProbText.setTextIfChanged("🐾 ${HudPuppyFaceRenderer.stageLabel(liveProbabilityMood)} · Jev $jevStr% vs 기준 $thrStr% ($gapDesc)")
+                jevProbText.setTextColorIfChanged(HudPuppyFaceRenderer.accentColorInt(liveProbabilityMood))
+            }
+            jevEnabled && effThreshold != null -> {
+                val thrStr = com.example.itv.domain.jev.JevPercentFormat.formatRatioPct(effThreshold)
+                val tokenConfigured = jevRuntime.store.tokenConfigured.value
+                val consentGranted = jevSettings.collectionConsent
+                val liveStatus = jevState?.status.orEmpty()
+                val statusHint = when {
+                    !tokenConfigured -> "테스트 토큰 미등록 (Jev 테스트 > 연결에서 입력 필요)"
+                    !consentGranted -> "외부 전송 동의 필요"
+                    CoachingAutoStart.testModeEnabled(appCtx) -> "30초 테스트 모드 켜짐 (Jev 자동 호출 일시 중지)"
+                    liveStatus.isNotBlank() && liveStatus != "Jev 꺼짐" -> liveStatus
+                    else -> "첫 Jev 확률 측정 전"
+                }
+                val isBlockedHint = !tokenConfigured || !consentGranted || CoachingAutoStart.testModeEnabled(appCtx) ||
+                    liveStatus.contains("보류")
+                jevProbText.setVisibilityIfChanged(View.VISIBLE)
+                jevProbText.setTextIfChanged("🐾 기준 $thrStr% · $statusHint")
+                jevProbText.setTextColorIfChanged(Color.parseColor(if (isBlockedHint) "#FFD166" else "#B0BEC5"))
+            }
+            else -> {
+                jevProbText.setVisibilityIfChanged(View.GONE)
+            }
+        }
 
         when {
             // 1. 인스타그램 전면 실행 중
@@ -588,10 +891,10 @@ object LongformDiagnosticHud {
                     InstagramScreenMode.PROFILE -> "👤 인스타 프로필$powerTag" to Color.parseColor("#B39DDB")
                     else -> "📸 인스타: ${ig.mode.label}" to Color.parseColor("#AAAAAA")
                 }
-                modeText?.text = modeLabel
-                modeText?.setTextColor(modeColor)
+                modeText.setTextIfChanged(modeLabel)
+                modeText.setTextColorIfChanged(modeColor)
 
-                titleText?.text = when {
+                titleText.setTextIfChanged(when {
                     isWritingBlocked && ig.mode != InstagramScreenMode.DM ->
                         "✍️ 인스타그램에서 메시지·댓글 입력 중"
                     ig.mode == InstagramScreenMode.REELS ->
@@ -610,35 +913,14 @@ object LongformDiagnosticHud {
                         "인스타그램 프로필 화면 확인 중"
                     else ->
                         "인스타그램 사용 중"
-                }
+                })
 
-                basisText?.text = "🔎 구분: 인스타그램 ${ig.mode.label} (경량 뷰ID 확정)"
+                basisText.setTextIfChanged("🔎 구분: 인스타그램 ${ig.mode.label} (경량 뷰ID 확정)")
 
                 val reelsStr = formatDurationSec(ig.reelsWatchDurationMs / 1000L)
                 val modeStr = formatDurationSec(ig.currentModeDurationMs / 1000L)
-                timerText?.text = "⏱ 현 화면: $modeStr · 누적 릴스: $reelsStr (스와이프 ${ig.reelsSwipeCount}회)"
-                timerText?.setTextColor(Color.parseColor("#E0E0E0"))
-
-                val (eligLine, eligColor) = when {
-                    ig.mode == InstagramScreenMode.DM || isWritingBlocked ->
-                        "⛔ 개입 불가 (DM·메시지 작성 보호)$sensorSuffix" to Color.parseColor("#FF6B6B")
-                    ig.mode == InstagramScreenMode.REELS ->
-                        "⏳ 개입 대기 (릴스 시청 중 → 다음 전환 시 개입)$sensorSuffix" to Color.parseColor("#FFD166")
-                    ig.mode == InstagramScreenMode.COMMENTS ->
-                        "⏳ 개입 대기 (댓글 열람 중 → 전환/피드 이동 시 개입)$sensorSuffix" to Color.parseColor("#FFD166")
-                    ig.mode == InstagramScreenMode.STORY ->
-                        "⏳ 개입 대기 (스토리 시청 중 → 피드 복귀 시 개입)$sensorSuffix" to Color.parseColor("#FFD166")
-                    else ->
-                        "✅ 개입 가능 환경 (인스타 피드/탐색 중)$sensorSuffix" to Color.parseColor("#48C774")
-                }
-                eligibilityText?.text = eligLine
-                eligibilityText?.setTextColor(eligColor)
-
-                eventText?.text = if (igEvent != null) {
-                    "최근[${igEvent.formattedTime}]: ${igEvent.description}"
-                } else {
-                    "최근 이벤트: 아직 없음"
-                }
+                timerText.setTextIfChanged("⏱ 현 화면: $modeStr · 누적 릴스: $reelsStr (스와이프 ${ig.reelsSwipeCount}회)")
+                timerText.setTextColorIfChanged(Color.parseColor("#E0E0E0"))
             }
 
             // 2. 유튜브 전면 실행 중
@@ -653,10 +935,15 @@ object LongformDiagnosticHud {
                     YoutubeWatchMode.SHORTS_COMMENTS -> "💬 유튜브 숏폼 댓글$powerTag" to Color.parseColor("#FFB74D")
                     else -> "📺 유튜브: ${yt.mode.label}" to Color.parseColor("#AAAAAA")
                 }
-                modeText?.text = modeLabel
-                modeText?.setTextColor(modeColor)
+                modeText.setTextIfChanged(modeLabel)
+                modeText.setTextColorIfChanged(modeColor)
 
-                titleText?.text = when {
+                val ytSwipes = maxOf(
+                    SwipeDynamicsTracker.snapshot(ShortformApp.YOUTUBE).totalSwipesInRun,
+                    YoutubeProbe.candidates
+                )
+
+                titleText.setTextIfChanged(when {
                     isWritingBlocked ->
                         "✍️ 유튜브에서 검색어·댓글 작성 중"
                     yt.mode == YoutubeWatchMode.PORTRAIT_WATCH || yt.mode == YoutubeWatchMode.LANDSCAPE_FULLSCREEN ->
@@ -664,55 +951,60 @@ object LongformDiagnosticHud {
                     yt.mode == YoutubeWatchMode.BROWSE_FEED ->
                         "유튜브 홈/피드 둘러보는 중"
                     yt.mode == YoutubeWatchMode.SHORTS ->
-                        "쇼츠(Shorts) 플레이어 재생 중"
+                        "쇼츠(Shorts) 플레이어 재생 중 · 전환 ${ytSwipes}회"
                     yt.mode == YoutubeWatchMode.SHORTS_COMMENTS ->
-                        "쇼츠(Shorts) 댓글 보는 중"
+                        "쇼츠(Shorts) 댓글 보는 중 (개입 보류)"
                     else ->
                         yt.currentTitle ?: "유튜브 화면 탐색 중"
-                }
+                })
 
                 val lfMetrics = YoutubeLongformTracker.getJevLongformMetrics()
-                basisText?.text = "🔎 구분: ${yt.mode.label} · 연속전환 ${lfMetrics.consecutiveChainCount}회 · 완료 ${lfMetrics.completedLongformCount}편"
+                basisText.setTextIfChanged(when (yt.mode) {
+                    YoutubeWatchMode.SHORTS -> "🔎 구분: 쇼츠 시청 · 스와이프 전환 ${ytSwipes}회"
+                    YoutubeWatchMode.SHORTS_COMMENTS -> "🔎 구분: 쇼츠 댓글 열람 (개입 보류)"
+                    YoutubeWatchMode.BROWSE_FEED -> "🔎 구분: 홈/피드 둘러보는 중 (시청 정지)"
+                    else -> "🔎 구분: ${yt.mode.label} · 연속전환 ${lfMetrics.consecutiveChainCount}회 · 완료 ${lfMetrics.completedLongformCount}편"
+                })
 
                 val timeStr = formatDurationSec(yt.currentVideoWatchDurationMs / 1000L)
-                val playBadge = when {
-                    yt.isEndscreenDetected -> "🏁 영상 종료"
-                    yt.mode == YoutubeWatchMode.SHORTS_COMMENTS -> "💬 댓글 열람 중"
-                    !isWatching -> "⏹ 시청 정지"
-                    yt.isPlaying -> "▶ 재생 중"
-                    else -> "⏸ 일시정지(멈춤)"
-                }
+                val modeStr = formatDurationSec(yt.currentModeDurationMs / 1000L)
+                val shortsStr = formatDurationSec(yt.shortsWatchDurationMs / 1000L)
                 val seekBarInfo = if (!yt.playbackPositionText.isNullOrBlank()) " · 재생바 ${yt.playbackPositionText}" else ""
-                timerText?.text = "$playBadge · 실제 시청: $timeStr$seekBarInfo"
-                timerText?.setTextColor(
+
+                val (_, timerLine) = when (yt.mode) {
+                    YoutubeWatchMode.SHORTS -> {
+                        val badge = if (yt.isPlaying) "▶ 쇼츠 재생 중" else "⏸ 일시정지(멈춤)"
+                        badge to "$badge · 현 쇼츠: $modeStr · 누적 쇼츠: $shortsStr (전환 ${ytSwipes}회)"
+                    }
+                    YoutubeWatchMode.SHORTS_COMMENTS -> {
+                        "💬 댓글 열람 중" to "💬 댓글 열람 중 · 체류: $modeStr · 누적 쇼츠: $shortsStr"
+                    }
+                    YoutubeWatchMode.BROWSE_FEED -> {
+                        "⏹ 시청 정지" to "⏱ 홈 체류: $modeStr (시청 정지)"
+                    }
+                    YoutubeWatchMode.PORTRAIT_WATCH, YoutubeWatchMode.LANDSCAPE_FULLSCREEN -> {
+                        val badge = when {
+                            yt.isEndscreenDetected -> "🏁 영상 종료"
+                            yt.isPlaying -> "▶ 재생 중"
+                            else -> "⏸ 일시정지(멈춤)"
+                        }
+                        badge to "$badge · 실제 시청: $timeStr$seekBarInfo"
+                    }
+                    else -> {
+                        "⏹ 관측 대기" to "⏹ 관측 대기 중"
+                    }
+                }
+                timerText.setTextIfChanged(timerLine)
+                timerText.setTextColorIfChanged(
                     when {
                         yt.isEndscreenDetected -> Color.parseColor("#FFD166")
+                        yt.mode == YoutubeWatchMode.SHORTS && yt.isPlaying -> Color.parseColor("#E8F5E9")
                         isWatching && yt.isPlaying -> Color.parseColor("#E8F5E9")
                         isWatching && !yt.isPlaying -> Color.parseColor("#FFB74D")
+                        yt.mode == YoutubeWatchMode.BROWSE_FEED -> Color.parseColor("#4DA3FF")
                         else -> Color.parseColor("#CCCCCC")
                     }
                 )
-
-                val (eligLine, eligColor) = when {
-                    isWritingBlocked ->
-                        "⛔ 개입 불가 (검색어·댓글 작성 중)$sensorSuffix" to Color.parseColor("#FF6B6B")
-                    yt.isEndscreenDetected ->
-                        "✅ 개입 가능 타이밍! (영상 종료 · 추천 화면)$sensorSuffix" to Color.parseColor("#48C774")
-                    isWatching ->
-                        "⏳ 개입 대기 (롱폼 시청 중 → 종료/전환/홈 이동 시 개입)$sensorSuffix" to Color.parseColor("#FFD166")
-                    yt.mode == YoutubeWatchMode.SHORTS || yt.mode == YoutubeWatchMode.SHORTS_COMMENTS ->
-                        "⏳ 개입 대기 (쇼츠/댓글 중 → 다음 전환 시 개입)$sensorSuffix" to Color.parseColor("#FFD166")
-                    else ->
-                        "✅ 개입 가능 환경 (유튜브 홈/피드 탐색 중)$sensorSuffix" to Color.parseColor("#48C774")
-                }
-                eligibilityText?.text = eligLine
-                eligibilityText?.setTextColor(eligColor)
-
-                eventText?.text = if (ytEvent != null) {
-                    "최근[${ytEvent.formattedTime}]: ${ytEvent.description}"
-                } else {
-                    "최근 이벤트: 아직 없음"
-                }
             }
 
             // 3. 그 외 모든 앱 (게임, 영상/OTT, 메신저, 음성통화, 문서, 브라우저, SNS, 쇼핑, 홈 화면, 우리 앱 등)
@@ -730,11 +1022,11 @@ object LongformDiagnosticHud {
                     else -> Color.parseColor("#64B5F6")
                 }
 
-                modeText?.text = "${gen.category.badge} · ${gen.appName}$powerTag"
-                modeText?.setTextColor(headerColor)
+                modeText.setTextIfChanged("${gen.category.badge} · ${gen.appName}$powerTag")
+                modeText.setTextColorIfChanged(headerColor)
 
-                titleText?.text = gen.inferredActivity
-                basisText?.text = "🔎 확정: ${gen.classificationBasis}"
+                titleText.setTextIfChanged(gen.inferredActivity)
+                basisText.setTextIfChanged("🔎 확정: ${gen.classificationBasis}")
 
                 val stayStr = formatDurationSec(gen.currentAppDurationMs / 1000L)
                 val audioTag = when {
@@ -748,29 +1040,27 @@ object LongformDiagnosticHud {
                         "무조작 ${gen.idleSeconds}초(10초간 ${gen.recentInteractions10s}회 터치) · ${gen.inferredScreen}"
                     else -> gen.inferredScreen
                 }
-                timerText?.text = "⏱ 체류: $stayStr · $audioTag · $kbOrScreenTag"
-                timerText?.setTextColor(Color.parseColor("#DDDDDD"))
-
-                val (eligLine, eligColor) = when (gen.eligibility) {
-                    InterventionEligibility.ELIGIBLE ->
-                        "✅ ${gen.eligibilityReason}$sensorSuffix" to Color.parseColor("#48C774")
-                    InterventionEligibility.WAIT_FOR_TRANSITION ->
-                        "⏳ 개입 대기 (${gen.eligibilityReason})$sensorSuffix" to Color.parseColor("#FFD166")
-                    InterventionEligibility.BLOCKED ->
-                        "⛔ 개입 불가 (${gen.eligibilityReason})$sensorSuffix" to Color.parseColor("#FF6B6B")
-                }
-                eligibilityText?.text = eligLine
-                eligibilityText?.setTextColor(eligColor)
-
-                val latestAny = listOfNotNull(
-                    genEvent?.let { it.timestampWallMs to "최근[${it.formattedTime}]: ${it.description}" },
-                    ytEvent?.let { it.timestampWallMs to "최근[${it.formattedTime}]: ${it.description}" },
-                    igEvent?.let { it.timestampWallMs to "최근[${it.formattedTime}]: ${it.description}" }
-                ).maxByOrNull { it.first }?.second
-
-                eventText?.text = latestAny ?: "최근 이벤트: 아직 없음"
+                timerText.setTextIfChanged("⏱ 체류: $stayStr · $audioTag · $kbOrScreenTag")
+                timerText.setTextColorIfChanged(Color.parseColor("#DDDDDD"))
             }
         }
+
+        // 2-5. 앱 카테고리별 누적 사용량 및 세션 총 사용시간 표시 갱신 (집계는 접힘/펼침 무관하게 상단에서 수행됨)
+        val activeCats = SessionCategoryTracker.getActiveCategories()
+        val totalPhysMs = SessionCategoryTracker.getTotalPhysicalMs()
+        val totalWeightMs = SessionCategoryTracker.getTotalWeightedMs()
+
+        categoryUsageText.setTextIfChanged(if (activeCats.isNotEmpty()) {
+            "📊 카테고리: " + activeCats.joinToString(" · ") { (cat, ms) ->
+                "${cat.shortLabel} ${formatDurationSec(ms / 1000L)}"
+            }
+        } else {
+            "📊 카테고리: 집계 대기 중"
+        })
+
+        val physStr = formatDurationSec(totalPhysMs / 1000L)
+        val weightStr = formatDurationSec(totalWeightMs / 1000L)
+        totalUsageText.setTextIfChanged("⏱ 총 사용: $physStr (환산 $weightStr · 세션)")
     }
 
     fun hide() {
@@ -790,6 +1080,14 @@ object LongformDiagnosticHud {
         collapsedIconImageView = null
         miniIconImageView = null
         defaultAppIconDrawable = null
+        lastAppliedIconKey = null
+        lastAppliedStatusColor = null
+        lastOutsideObserveElapsed = 0L
+        outsideTouchWatchEnabled = true
+        cachedPowerManager = null
+        cachedKeyguardManager = null
+        currentProbabilityMood = null
+        previewMoodOverride = null
         isSleeping = false
         expandedView = null
         layoutParams = null
@@ -798,8 +1096,9 @@ object LongformDiagnosticHud {
         titleText = null
         basisText = null
         timerText = null
-        eligibilityText = null
-        eventText = null
+        categoryUsageText = null
+        totalUsageText = null
+        jevProbText = null
         isExpanded = false
         isShowing = false
     }

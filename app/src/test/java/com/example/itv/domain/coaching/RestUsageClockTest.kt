@@ -92,4 +92,53 @@ class RestUsageClockTest {
         assertEquals(0L, clock.restMs)
         assertEquals(10_000L, clock.usedMs)
     }
+
+    @Test
+    fun pausedOwnAppPreservesUsageWithoutIncrementingOrResetting() {
+        val clock = RestUsageClock(requiredRestMs = 15_000L)
+        // 숏폼 10초 사용
+        clock.observe(now = 0L, using = true, isShortform = true)
+        for (i in 1..10) {
+            clock.observe(now = i * 1000L, using = true, isShortform = true)
+        }
+        assertEquals(10_000L, clock.usedMs)
+
+        // 우리 앱(ITV) 20초 체류 (paused = true): 사용량도 늘지 않고, 휴식으로 초기화되지도 않아야 함
+        for (i in 11..30) {
+            val reset = clock.observe(now = i * 1000L, using = true, isShortform = false, paused = true)
+            assertFalse(reset)
+        }
+        assertEquals(10_000L, clock.usedMs)
+        assertEquals(0L, clock.restMs)
+
+        // 일반 앱으로 복귀해 9초 사용 -> 1:3 비율로 +3초(총 13초)만 증가해야 함
+        clock.observe(now = 31_000L, using = true, isShortform = false, paused = false)
+        for (i in 32..40) {
+            clock.observe(now = i * 1000L, using = true, isShortform = false, paused = false)
+        }
+        assertEquals(13_000L, clock.usedMs)
+    }
+
+    @Test
+    fun threeTierWeightingAccumulatesShortformFeedAndGeneralAccurately() {
+        val clock = RestUsageClock(requiredRestMs = 15_000L)
+        // 1. 숏폼 10초 (1:1 -> 10초)
+        clock.observe(now = 0L, using = true, weightTier = UsageWeightTier.FULL_1_TO_1)
+        for (i in 1..10) {
+            clock.observe(now = i * 1000L, using = true, weightTier = UsageWeightTier.FULL_1_TO_1)
+        }
+        // 2. 피드/SNS·게임 30초 (1:2 -> 15초)
+        for (i in 11..40) {
+            clock.observe(now = i * 1000L, using = true, weightTier = UsageWeightTier.MID_1_TO_2)
+        }
+        // 3. 롱폼/웹/일반 앱 30초 (1:3 -> 10초)
+        for (i in 41..70) {
+            clock.observe(now = i * 1000L, using = true, weightTier = UsageWeightTier.LOW_1_TO_3)
+        }
+        assertEquals(10_000L, clock.rawShortformMs)
+        assertEquals(30_000L, clock.rawMidWeightMs)
+        assertEquals(30_000L, clock.rawLowWeightMs)
+        assertEquals(60_000L, clock.rawGeneralMs)
+        assertEquals(35_000L, clock.usedMs)
+    }
 }
