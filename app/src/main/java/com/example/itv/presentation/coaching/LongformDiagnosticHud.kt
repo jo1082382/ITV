@@ -83,6 +83,8 @@ object LongformDiagnosticHud {
     private var totalUsageText: TextView? = null
     private var jevProbText: TextView? = null
 
+    private var eyeText: TextView? = null
+
     private var lastAppliedIconKey: String? = null
     private var lastAppliedStatusColor: Int? = null
     private var lastOutsideObserveElapsed: Long = 0L
@@ -507,6 +509,17 @@ object LongformDiagnosticHud {
         }
         card.addView(jevProbText)
 
+        // 2-8. 눈 깜빡임(카메라) 한 줄
+        eyeText = TextView(appCtx).apply {
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#FFB74D"))
+            text = "👁 눈 깜빡임: 꺼짐"
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, 1.dp(), 0, 2.dp())
+        }
+        card.addView(eyeText)
+
         expandedView = card
 
         root.addView(iconBox)
@@ -831,6 +844,18 @@ object LongformDiagnosticHud {
         // 아이콘으로 접혀 있는 상태라면 텍스트 뷰 렌더링만 생략 (배터리 절약)
         if (!isExpanded) return
 
+        // 눈 깜빡임(카메라) 줄 갱신
+        val eyeState = com.example.itv.infrastructure.observation.camera.EyeBlinkState
+        val eyeAge = android.os.SystemClock.elapsedRealtime() - eyeState.updatedAt
+        eyeText.setTextIfChanged(
+            when {
+                !eyeState.running -> "👁 눈 깜빡임: 꺼짐"
+                eyeAge > 3000L -> "👁 눈 깜빡임: 신호 없음"
+                !eyeState.faceVisible -> "👁 눈 깜빡임: 얼굴 안 보임 · 총 ${eyeState.total}"
+                else -> "👁 눈 깜빡임: 분당 ${eyeState.perMinute?.let { "%.1f".format(it) } ?: "측정 중"} · 총 ${eyeState.total}"
+            }
+        )
+
         // 펼침 카드 내 Jev 확률 vs 우리 앱 기준 확률 차이 표시 갱신
         when {
             previewMoodOverride != null -> {
@@ -1099,6 +1124,7 @@ object LongformDiagnosticHud {
         categoryUsageText = null
         totalUsageText = null
         jevProbText = null
+        eyeText = null
         isExpanded = false
         isShowing = false
     }
