@@ -28,6 +28,7 @@ import com.example.itv.infrastructure.observation.camera.EyeBlinkAutoStart
 import com.example.itv.infrastructure.observation.camera.EyeBlinkService
 import com.example.itv.infrastructure.observation.camera.EyeBlinkSettings
 import com.example.itv.infrastructure.observation.camera.EyeBlinkState
+import com.example.itv.infrastructure.observation.camera.EyeFatigueDetector
 import com.example.itv.presentation.components.ItvGreen
 import kotlinx.coroutines.delay
 
@@ -131,13 +132,43 @@ class EyeBlinkTestActivity : ComponentActivity() {
                         Text("개발용", fontWeight = FontWeight.Bold)
                         Text("분당: ${EyeBlinkState.perMinute?.let { "%.1f".format(it) } ?: "판단 불가"} · 총: ${EyeBlinkState.total}")
                         Text("판정 ${EyeBlinkState.fatigueCount}회 · 예약: ${if (EyeBlinkState.fatiguePending) "Y" else "N"} · ${if (EyeBlinkState.fastTest) "빠른시험" else "기본"}")
+
+                        val fast = EyeBlinkState.fastTest
+                        val lowRate = if (fast) EyeFatigueDetector.FAST_LOW_RATE else EyeFatigueDetector.DEFAULT_LOW_RATE
+                        val cooldownMs = if (fast) EyeFatigueDetector.FAST_COOLDOWN_MS else EyeFatigueDetector.DEFAULT_COOLDOWN_MS
+                        val cooldownText = if (cooldownMs >= 60_000L) "${cooldownMs / 60_000L}분" else "${cooldownMs / 1000L}초"
+
+                        HorizontalDivider()
+                        Text(
+                            "지금 적용 중인 판정 기준: ${if (fast) "빠른 시험" else "기본"}\n" +
+                                    "분당 깜빡임 ${lowRate.toInt()}회 미만이면 판정 · 판정 후 ${cooldownText} 동안 재판정 없음",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         Button(onClick = { EyeBlinkState.fastTest = !EyeBlinkState.fastTest }) {
                             Text("빠른 시험 토글 (쉬운 기준)")
                         }
+                        Text(
+                            "켜면 판정 기준이 쉬워져서 릴스를 조금만 봐도 \"눈 깜빡임 감소\"로 바로 판정돼요.\n" +
+                                    "• 기본: 분당 ${EyeFatigueDetector.DEFAULT_LOW_RATE.toInt()}회 미만 · 재판정 대기 ${EyeFatigueDetector.DEFAULT_COOLDOWN_MS / 60_000L}분\n" +
+                                    "• 빠른 시험: 분당 ${EyeFatigueDetector.FAST_LOW_RATE.toInt()}회 미만 · 재판정 대기 ${EyeFatigueDetector.FAST_COOLDOWN_MS / 1000L}초\n" +
+                                    "측정은 그대로 하고, 판정하는 기준만 느슨해져요. 시험이 끝나면 꺼 주세요.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        HorizontalDivider()
                         Button(onClick = {
                             EyeBlinkState.fatiguePending = true
                             EyeBlinkState.fatiguePendingAt = SystemClock.elapsedRealtime()
                         }) { Text("눈 피로 개입 예약 (시험)") }
+                        Text(
+                            "카메라로 측정하지 않고, \"눈 피로 판정이 났다\"고 강제로 예약을 걸어 주는 버튼이에요.\n" +
+                                    "누른 뒤 숏폼 화면을 벗어나거나 다음 릴스·쇼츠로 넘기면 캐릭터 개입이 떠야 해요. " +
+                                    "개입 연결이 잘 되는지만 빠르게 확인할 때 써요. (예약은 10분 뒤 자동으로 사라져요)",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

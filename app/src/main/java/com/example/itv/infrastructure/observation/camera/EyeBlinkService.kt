@@ -114,18 +114,22 @@ class EyeBlinkService : LifecycleService() {
         NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle("눈 깜빡임 감지")
-            .setContentText(text)
+            .setContentText(text.substringBefore('\n'))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
 
-    /** 문구가 바뀔 때만 알림을 갱신한다. */
+    /** 문구가 바뀔 때만 알림을 갱신한다. (카메라 상태 + 판정 기준 + 개입 예약) */
     private fun updateNotification() {
-        val text = when {
+        val status = when {
             lastError != null -> TEXT_ERROR
             cameraOn -> TEXT_ACTIVE
             else -> TEXT_IDLE
         }
+        val mode = if (EyeBlinkState.fastTest) "빠른 시험" else "기본"
+        val pend = if (EyeBlinkState.fatiguePending) "Y" else "N"
+        val text = "$status\n판정 기준: $mode\n눈 피로 개입 예약: $pend"
         if (text == lastNotiText) return
         lastNotiText = text
         getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNoti(text))
