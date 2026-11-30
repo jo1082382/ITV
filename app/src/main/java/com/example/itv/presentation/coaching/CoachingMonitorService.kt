@@ -1057,6 +1057,7 @@ class CoachingMonitorService : Service() {
                 updateDarkUsageAccumulation(nowElapsed, using, fgPkg)
                 maybeShowContextualPreIntervention(nowElapsed, transition = false)
                 checkNightContinuousBudget(nowElapsed)
+                checkEyeFatigue()
                 checkRetry()
                 if (feedbackView != null && (!using || !canShowJevFeedback())) dismissJevFeedback()
                 maybeShowJevFeedback()
@@ -1628,6 +1629,7 @@ class CoachingMonitorService : Service() {
 
     private fun onYoutubeTransition() {
         onUserActivity("YouTube 쇼츠 전환")
+        checkEyeFatigue(onTransition = true)
         if (retryPending) { checkRetry(true); return }
         if (!running || responseController.offered || responseController.suppressed || bedtimeCareController.isDialogShowing()) return
         val now = SystemClock.elapsedRealtime()
@@ -1694,6 +1696,7 @@ class CoachingMonitorService : Service() {
     }
     private fun onReelsTransition() {
         onUserActivity("Instagram 릴스 전환")
+        checkEyeFatigue(onTransition = true)
         if (retryPending) { checkRetry(true); return }
         if (!running || responseController.offered || responseController.suppressed || bedtimeCareController.isDialogShowing()) return
         val now = SystemClock.elapsedRealtime()
@@ -1792,14 +1795,30 @@ class CoachingMonitorService : Service() {
         if (!CoachingAutoStart.enabled(this)) return
         showPuppy(transition = true)
     }
-    private fun showPuppy(transition: Boolean = true, forceNightBedtimeCare: Boolean = false) {
+    /** 눈 깜빡임 감소로 예약된 개입을, 숏폼을 벗어난 시점에 띄운다 (안전 규칙은 showPuppy가 적용) */
+    private fun checkEyeFatigue(onTransition: Boolean = false) {
+        val st = com.example.itv.infrastructure.observation.camera.EyeBlinkState
+        if (!st.fatiguePending) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - st.fatiguePendingAt > 10 * 60_000L) { st.fatiguePending = false; return }
+        if (!running || responseController.offered || responseController.suppressed || bedtimeCareController.isDialogShowing()) return
+        if (retryPending || retryVisible || reactionInProgress) return
+        val stillInShortform = YoutubeProbe.screenState() == 1 ||
+                ReelsProbe.screenState() == 1 ||
+                com.example.itv.infrastructure.observation.youtube.YoutubeLongformTracker.isActivelyInShortsOrComments() ||
+                com.example.itv.infrastructure.observation.instagram.InstagramTracker.isActivelyInReelsCommentsOrStory()
+        if (stillInShortform && !onTransition) return
+        showPuppy(transition = onTransition, eyeFatigue = true)
+        if (overlay != null) st.fatiguePending = false
+    }
+    private fun showPuppy(transition: Boolean = true, forceNightBedtimeCare: Boolean = false, eyeFatigue: Boolean = false) {
         // 0. 취침 케어 또는 이전 개입에서 닫기/완료(suppressed), '나중에' 유예시간(retryAt) 대기, 또는 취침 케어가 표시 중이면 무조건 차단 (Jev/일반 모드 공통)
         if (responseController.suppressed) return
         val now = SystemClock.elapsedRealtime()
         if (responseController.retryAt != null && now < (responseController.retryAt ?: 0L)) return
         if (bedtimeCareController.isDialogShowing()) return
 
-        val isJev = jevMode()
+        val isJev = jevMode() && !eyeFatigue
         // 1. 메시지·문서·키보드 입력·인스타 DM·금융/뱅킹 앱 중 개입 절대 금지
         if (WritingGuard.blockReason() != null || observer.snapshot().isActivelyWriting()) return
         val currentFg = JevObservationHub.foregroundPackage
@@ -1856,7 +1875,7 @@ class CoachingMonitorService : Service() {
         // 1) ambient.isBedtimeCandidate && coachingSettings.bedtimeCareEnabled
         // 2) 평소 취침 시각 전(1시간 이내, isPreBedtime)이라면 어두운 방에서 30분(테스트 30초) 이상 연속 사용했을 때만 취침 케어로 전환
         //    (취침 전 연속 사용 시간이 부족하다면 일반 강아지 코칭으로 진행)
-        val shouldTriggerBedtimeCare = ambient.isBedtimeCandidate && coachingSettings.bedtimeCareEnabled &&
+        val shouldTriggerBedtimeCare = !eyeFatigue && ambient.isBedtimeCandidate && coachingSettings.bedtimeCareEnabled &&
             (!isPreBedtime || isLongUsageBeforeBed)
         val bypassJevGateForNightBudget = forceNightBedtimeCare && shouldTriggerBedtimeCare
 
@@ -1867,7 +1886,7 @@ class CoachingMonitorService : Service() {
             if (!jevApprovedForShow && !bypassJevGateForNightBudget) return
         }
         else if (!bypassJevGateForNightBudget) {
-            if (usageClock.usedMs < interventionMs) return
+            if (!eyeFatigue && usageClock.usedMs < interventionMs) return
             val safeAt = safeSince ?: return
             if (SystemClock.elapsedRealtime() - safeAt < 5000L) return
         }
@@ -1968,7 +1987,7 @@ class CoachingMonitorService : Service() {
             }
             return
         }
-        val reasons = com.example.itv.domain.coaching.InterventionReasonResolver.resolveReasons(
+        val baseReasons = com.example.itv.domain.coaching.InterventionReasonResolver.resolveReasons(
             isJev = isJev,
             jevContext = if (isJev) jev.state.value.context else null,
             continuousUsedMs = usageClock.usedMs,
@@ -1976,11 +1995,18 @@ class CoachingMonitorService : Service() {
             shortformAppName = shortformApp,
             categoryDurationsMs = com.example.itv.infrastructure.observation.SessionCategoryTracker.getCategoryDurationsSnapshot()
         )
-        val effectiveIntensity = getEffectiveIntensity()
+        val eyeReason = "집중해서 보느라 눈 깜빡임이 많이 줄었어!"
+        val reasons = if (eyeFatigue) listOf(eyeReason) + baseReasons.filter { it != eyeReason }.take(2) else baseReasons
+        val baseIntensity = getEffectiveIntensity()
+        val effectiveIntensity = if (eyeFatigue && baseIntensity == CharacterIntensity.STRONG) CharacterIntensity.NORMAL else baseIntensity
         lastOfferedIntensity = effectiveIntensity
         val isStrong = effectiveIntensity == CharacterIntensity.STRONG
         val missionContext = buildMissionSelectionContext(ambient, ambient.posture, shortformApp)
-        val rec = com.example.itv.domain.coaching.RestMissionCatalog.pick(ambient.posture, isStrong, missionContext)
+        val rec = if (eyeFatigue) {
+            com.example.itv.domain.coaching.EyeRestMissionPicker.pick(ambient)
+        } else {
+            com.example.itv.domain.coaching.RestMissionCatalog.pick(ambient.posture, isStrong, missionContext)
+        }
         currentRecommendation = rec
         val (root, params) = overlayFactory.offer(::onChoice, reasons, intensityOverride = effectiveIntensity, recommendation = rec)
         try {

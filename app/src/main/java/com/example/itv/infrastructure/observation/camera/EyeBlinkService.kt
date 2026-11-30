@@ -25,13 +25,11 @@ import com.example.itv.infrastructure.observation.youtube.YoutubeWatchMode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-/** 숏폼(인스타 릴스·유튜브 쇼츠)이 앞에 있을 때만 카메라 분석을 돌리는 서비스 */
+/** 숏폼(인스타 릴스·유튜브 쇼츠)이 앞에 있을 때만 카메라 분석을 돌리고, 깜빡임 감소 시 개입을 예약하는 서비스 */
 class EyeBlinkService : LifecycleService() {
     private var counter = EyeBlinkCounter()
+    private val fatigue = EyeFatigueDetector()
     private val detector by lazy {
         FaceDetection.getClient(
             FaceDetectorOptions.Builder()
@@ -45,14 +43,14 @@ class EyeBlinkService : LifecycleService() {
     private var analysis: ImageAnalysis? = null
     private var cameraOn = false
     private var offSince = 0L
-    private var lastNotifyAt = 0L
     private var lastError: String? = null
-    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
+    private var lastNotiText: String? = null
 
     private val tick = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
-            val want = EyeBlinkState.forceAlways || isShortform()
+            val sf = isShortform()
+            val want = EyeBlinkState.forceAlways || sf
             if (want) {
                 offSince = 0L
                 if (!cameraOn) startCamera()
@@ -60,11 +58,14 @@ class EyeBlinkService : LifecycleService() {
                 if (offSince == 0L) offSince = now
                 else if (now - offSince >= GRACE_MS) stopCamera()
             }
-            EyeBlinkState.shortformActive = want
-            if (now - lastNotifyAt >= 1000L) {
-                lastNotifyAt = now
-                notifyText(now)
+            EyeBlinkState.shortformActive = sf
+
+            if (cameraOn) {
+                applyFatigueParams()
+                if (fatigue.onSample(now, counter.perMinute(now))) onFatigue(now)
             }
+
+            updateNotification()
             handler.postDelayed(this, 500L)
         }
     }
@@ -74,9 +75,10 @@ class EyeBlinkService : LifecycleService() {
         val ch = NotificationChannel(CHANNEL, "눈 깜빡임 감지", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
         ServiceCompat.startForeground(
-            this, NOTI_ID, buildNoti("시작 중"),
+            this, NOTI_ID, buildNoti(TEXT_IDLE),
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
         )
+        lastNotiText = TEXT_IDLE
         EyeBlinkState.running = true
         handler.post(tick)
     }
@@ -92,6 +94,22 @@ class EyeBlinkService : LifecycleService() {
         return reels || shorts
     }
 
+    private fun applyFatigueParams() {
+        if (EyeBlinkState.fastTest) {
+            fatigue.lowRatePerMin = EyeFatigueDetector.FAST_LOW_RATE
+            fatigue.cooldownMs = EyeFatigueDetector.FAST_COOLDOWN_MS
+        } else {
+            fatigue.lowRatePerMin = EyeFatigueDetector.DEFAULT_LOW_RATE
+            fatigue.cooldownMs = EyeFatigueDetector.DEFAULT_COOLDOWN_MS
+        }
+    }
+
+    private fun onFatigue(now: Long) {
+        EyeBlinkState.fatigueCount = EyeBlinkState.fatigueCount + 1
+        EyeBlinkState.fatiguePending = true
+        EyeBlinkState.fatiguePendingAt = now
+    }
+
     private fun buildNoti(text: String): Notification =
         NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
@@ -101,17 +119,16 @@ class EyeBlinkService : LifecycleService() {
             .setOnlyAlertOnce(true)
             .build()
 
-    private fun notifyText(now: Long) {
-        val t = timeFmt.format(Date())
-        val body = when {
-            lastError != null -> "$t 오류: $lastError"
-            cameraOn -> {
-                val rate = counter.perMinute(now)?.let { "%.1f".format(it) } ?: "판단 불가"
-                "$t 숏폼 ON · 얼굴:${EyeBlinkState.faceVisible} 총:${counter.totalBlinks} 분당:$rate"
-            }
-            else -> "$t 숏폼 아님 · 카메라 꺼짐"
+    /** 문구가 바뀔 때만 알림을 갱신한다. */
+    private fun updateNotification() {
+        val text = when {
+            lastError != null -> TEXT_ERROR
+            cameraOn -> TEXT_ACTIVE
+            else -> TEXT_IDLE
         }
-        getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNoti(body))
+        if (text == lastNotiText) return
+        lastNotiText = text
+        getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNoti(text))
     }
 
     @OptIn(ExperimentalGetImage::class)
@@ -139,6 +156,9 @@ class EyeBlinkService : LifecycleService() {
                             val r = f?.rightEyeOpenProbability
                             if (l != null && r != null) counter.onEyes(now, l, r) else counter.onNoFace()
                             EyeBlinkState.faceVisible = l != null && r != null
+                            EyeBlinkState.leftOpen = l
+                            EyeBlinkState.rightOpen = r
+                            if (counter.totalBlinks > EyeBlinkState.total) EyeBlinkState.lastBlinkAt = now
                             EyeBlinkState.total = counter.totalBlinks
                             EyeBlinkState.perMinute = counter.perMinute(now)
                             EyeBlinkState.updatedAt = now
@@ -164,6 +184,8 @@ class EyeBlinkService : LifecycleService() {
         try { provider?.unbindAll() } catch (_: Exception) {}
         analysis = null
         EyeBlinkState.faceVisible = false
+        EyeBlinkState.leftOpen = null
+        EyeBlinkState.rightOpen = null
         EyeBlinkState.perMinute = null
     }
 
@@ -180,5 +202,8 @@ class EyeBlinkService : LifecycleService() {
         private const val CHANNEL = "eye_blink"
         private const val NOTI_ID = 4201
         private const val GRACE_MS = 3000L
+        private const val TEXT_ACTIVE = "카메라로 눈 깜빡임을 확인하고 있어요"
+        private const val TEXT_IDLE = "숏폼을 볼 때 카메라가 켜져요"
+        private const val TEXT_ERROR = "카메라를 사용할 수 없어요"
     }
 }

@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         com.example.itv.presentation.coaching.CoachingAutoStart.sync(this)
+        com.example.itv.infrastructure.observation.camera.EyeBlinkAutoStart.sync(this)
     }
 
     override fun onNewIntent(intent: Intent) {

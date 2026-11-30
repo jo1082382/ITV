@@ -135,6 +135,10 @@ fun CoachingSettingsScreen(
                     store.updateCustomBedtime(hour, minute)
                 }
             )
+            HorizontalDivider(color = ItvLine.copy(alpha = 0.6f))
+
+            // 7. 눈 깜빡임 코칭 (카메라, 기본 꺼짐)
+            EyeCoachingSection()
 
             Spacer(modifier = Modifier.height(16.dp))
         }

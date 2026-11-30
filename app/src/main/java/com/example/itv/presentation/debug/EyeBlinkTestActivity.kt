@@ -2,116 +2,166 @@ package com.example.itv.presentation.debug
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Text
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.example.itv.infrastructure.observation.camera.EyeBlinkCounter
+import com.example.itv.infrastructure.observation.camera.EyeBlinkAutoStart
 import com.example.itv.infrastructure.observation.camera.EyeBlinkService
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.example.itv.infrastructure.observation.camera.EyeBlinkSettings
+import com.example.itv.infrastructure.observation.camera.EyeBlinkState
+import com.example.itv.presentation.components.ItvGreen
+import kotlinx.coroutines.delay
 
+/** 카메라가 얼굴과 눈을 잘 인식하는지 확인하는 화면 */
 class EyeBlinkTestActivity : ComponentActivity() {
-    private val counter = EyeBlinkCounter()
-    private val detector = FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .build()
-    )
-    private var status by mutableStateOf("권한 필요")
-    private var perMin by mutableStateOf<Float?>(null)
-    private var total by mutableStateOf(0)
-    private var eyes by mutableStateOf("-")
+    private var prevForce = false
+    private var startedHere = false
+    private var permissionGranted by mutableStateOf(false)
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContent {
-            val launcher = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestPermission()
-            ) { granted -> if (granted) startCamera() else status = "권한 거부됨" }
-            Column(Modifier.padding(24.dp)) {
-                Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("카메라 시작") }
-                Button(onClick = {
-                    ContextCompat.startForegroundService(
-                        this@EyeBlinkTestActivity,
-                        Intent(this@EyeBlinkTestActivity, EyeBlinkService::class.java)
-                    )
-                }) { Text("서비스 시작 (인스타 테스트)") }
-                Button(onClick = {
-                    stopService(Intent(this@EyeBlinkTestActivity, EyeBlinkService::class.java))
-                }) { Text("서비스 중지") }
-                Button(onClick = {
-                    val s = com.example.itv.infrastructure.observation.camera.EyeBlinkState
-                    s.forceAlways = !s.forceAlways
-                    status = "항상 켜기(시험용): ${s.forceAlways}"
-                }) { Text("항상 켜기 토글 (시험용)") }
-                Text("상태: $status")
-                Text("눈 뜬 확률(좌/우): $eyes")
-                Text("총 깜빡임: $total")
-                Text("최근 1분 분당 깜빡임: ${perMin?.let { "%.1f".format(it) } ?: "판단 불가(얼굴 부족)"}")
-            }
+    private fun hasCamera() = ContextCompat.checkSelfPermission(
+        this, Manifest.permission.CAMERA
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private fun ensureService() {
+        if (!hasCamera() || EyeBlinkState.running) return
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, EyeBlinkService::class.java))
+            startedHere = true
+        } catch (_: Exception) {
         }
     }
 
-    @OptIn(ExperimentalGetImage::class)
-    private fun startCamera() {
-        val future = ProcessCameraProvider.getInstance(this)
-        future.addListener({
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-            analysis.setAnalyzer(ContextCompat.getMainExecutor(this)) { proxy ->
-                val media = proxy.image
-                if (media == null) { proxy.close(); return@setAnalyzer }
-                val img = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-                detector.process(img)
-                    .addOnSuccessListener { faces ->
-                        val now = SystemClock.elapsedRealtime()
-                        val f = faces.firstOrNull()
-                        val l = f?.leftEyeOpenProbability
-                        val r = f?.rightEyeOpenProbability
-                        if (l != null && r != null) {
-                            counter.onEyes(now, l, r)
-                            status = "얼굴 인식 중"
-                            eyes = "%.2f / %.2f".format(l, r)
-                        } else {
-                            counter.onNoFace()
-                            status = "얼굴 없음"
-                            eyes = "-"
-                        }
-                        total = counter.totalBlinks
-                        perMin = counter.perMinute(now)
-                    }
-                    .addOnCompleteListener { proxy.close() }
-            }
-            val provider = future.get()
-            provider.unbindAll()
-            provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
-            status = "카메라 시작됨"
-        }, ContextCompat.getMainExecutor(this))
+    override fun onResume() {
+        super.onResume()
+        permissionGranted = hasCamera()
+        prevForce = EyeBlinkState.forceAlways
+        EyeBlinkState.forceAlways = true
+        ensureService()
     }
 
-    override fun onDestroy() {
-        detector.close()
-        super.onDestroy()
+    override fun onPause() {
+        EyeBlinkState.forceAlways = prevForce
+        if (startedHere && !EyeBlinkSettings.enabled(this)) EyeBlinkAutoStart.stop(this)
+        startedHere = false
+        super.onPause()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val development = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        setContent {
+            MaterialTheme {
+                val launcher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    permissionGranted = granted
+                    if (granted) ensureService()
+                }
+                var tick by remember { mutableStateOf(0) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        tick++
+                        delay(200)
+                    }
+                }
+                tick // 200ms마다 다시 그리기
+
+                val now = SystemClock.elapsedRealtime()
+                val live = EyeBlinkState.running && EyeBlinkState.updatedAt > 0L &&
+                        now - EyeBlinkState.updatedAt < 2000L
+                val face = live && EyeBlinkState.faceVisible
+                val ago = EyeBlinkState.lastBlinkAt.takeIf { it > 0L }?.let { (now - it) / 1000L }
+
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("카메라 인식 확인", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ItvGreen)
+                    Text(
+                        "폰을 얼굴 정면에 두고 눈을 깜빡여 보세요. 숫자가 바뀌면 잘 인식되고 있는 거예요.",
+                        fontSize = 13.sp
+                    )
+
+                    if (!permissionGranted) {
+                        Text("카메라 권한이 필요해요.")
+                        Button(
+                            onClick = { launcher.launch(Manifest.permission.CAMERA) },
+                            colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
+                        ) { Text("카메라 권한 허용") }
+                    } else {
+                        Text(
+                            when {
+                                !live -> "카메라를 준비하고 있어요…"
+                                !face -> "얼굴이 인식되지 않아요. 폰을 얼굴 정면으로 들어 주세요."
+                                else -> "얼굴이 잘 인식되고 있어요 ✓"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        EyeBar("오른쪽 눈 뜰 확률", if (face) EyeBlinkState.leftOpen else null)
+                        EyeBar("왼쪽 눈 뜰 확률", if (face) EyeBlinkState.rightOpen else null)
+                        Text("지금 숏폼 화면: ${if (EyeBlinkState.shortformActive) "ON" else "OFF"}")
+                        Text("마지막 깜빡임: ${ago?.let { "${it}초 전" } ?: "아직 감지 없음"}")
+                    }
+
+                    if (development) {
+                        HorizontalDivider()
+                        Text("개발용", fontWeight = FontWeight.Bold)
+                        Text("분당: ${EyeBlinkState.perMinute?.let { "%.1f".format(it) } ?: "판단 불가"} · 총: ${EyeBlinkState.total}")
+                        Text("판정 ${EyeBlinkState.fatigueCount}회 · 예약: ${if (EyeBlinkState.fatiguePending) "Y" else "N"} · ${if (EyeBlinkState.fastTest) "빠른시험" else "기본"}")
+                        Button(onClick = { EyeBlinkState.fastTest = !EyeBlinkState.fastTest }) {
+                            Text("빠른 시험 토글 (쉬운 기준)")
+                        }
+                        Button(onClick = {
+                            EyeBlinkState.fatiguePending = true
+                            EyeBlinkState.fatiguePendingAt = SystemClock.elapsedRealtime()
+                        }) { Text("눈 피로 개입 예약 (시험)") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EyeBar(label: String, value: Float?) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(if (value == null) "$label: -" else "$label: ${(value * 100).toInt()}%")
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color(0x22000000))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth((value ?: 0f).coerceIn(0f, 1f))
+                    .height(10.dp)
+                    .background(ItvGreen)
+            )
+        }
     }
 }
