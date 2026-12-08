@@ -23,6 +23,8 @@ import android.widget.TextView
 import android.widget.Toast
 import com.example.itv.domain.coaching.CharacterIntensity
 import com.example.itv.domain.coaching.InterventionReasonResolver
+import com.example.itv.domain.coaching.MissionSelectionContext
+import com.example.itv.domain.coaching.RestDurationOption
 import com.example.itv.domain.coaching.RestMissionCatalog
 import com.example.itv.domain.coaching.RestRecommendation
 import com.example.itv.domain.coaching.UserPosture
@@ -53,12 +55,14 @@ class CompanionPreviewActivity : Activity() {
     private var current: View? = null
     private var selected = false
     private var activeRecommendation: RestRecommendation? = null
+    private var currentDurationOptions: Map<RestDurationOption, RestRecommendation> = emptyMap()
+    private var selectedDurationOption: RestDurationOption = RestDurationOption.QUICK_30S
 
     private var missionActive = false
     private var missionOffAt = 0L
     private var missionAccumulatedRestMs = 0L
     private var missionResumeTimeout: Runnable? = null
-    private val missionRestDurationMs = 15_000L
+    private var missionRestDurationMs = RestDurationOption.QUICK_30S.durationMs(useTestMode = false)
     private var lastIntensity: CharacterIntensity = CharacterIntensity.NORMAL
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -151,7 +155,7 @@ class CompanionPreviewActivity : Activity() {
             textSize = 11.5f
             setTextColor(Color.rgb(100, 116, 139))
             setPadding(0, dp(4), 0, 0)
-            text = "※ 폰 각도(Pitch)나 조도를 바꾼 뒤 아래 버튼을 누르면 사유와 미션이 동적으로 바뀝니다."
+            text = "※ '쉬기'를 누르면 30초·1분·3분 원탭 시간 선택과 시간별 맞춤 미션을 바로 체험할 수 있습니다."
         }
         header.addView(guideText)
         column.addView(header)
@@ -454,21 +458,13 @@ class CompanionPreviewActivity : Activity() {
             val rec = activeRecommendation ?: RestMissionCatalog.pick(tracker.snapshot.value.posture, lastIntensity == CharacterIntensity.STRONG)
 
             val prepareSeconds = 10L
-            val targetTimeCal = java.util.Calendar.getInstance().apply {
-                add(java.util.Calendar.SECOND, (prepareSeconds + remainingSec).toInt())
-                if (get(java.util.Calendar.SECOND) > 0) {
-                    add(java.util.Calendar.MINUTE, 1)
-                    set(java.util.Calendar.SECOND, 0)
-                }
-            }
-            val targetHour = targetTimeCal.get(java.util.Calendar.HOUR_OF_DAY)
-            val targetMinute = targetTimeCal.get(java.util.Calendar.MINUTE)
-            val targetTimeStr = String.format(java.util.Locale.KOREA, "%02d시 %02d분", targetHour, targetMinute)
-            val restMinutes = (remainingSec + 59L) / 60L
-            val restDisplayDesc = if (remainingSec >= 60L) "${restMinutes}분" else "${remainingSec}초"
+            val targetDisplay = com.example.itv.domain.coaching.RestTimeDisplayPolicy.buildTargetDisplay(
+                restSeconds = remainingSec,
+                prepareSeconds = prepareSeconds
+            )
 
             val facedownReason = if (needFacedown && !facedownOk) " (엎어두기 미유지)" else ""
-            statusText.text = "휴식 일시정지${facedownReason} · ${totalRestMs / 1000L}초 인정 / 10초 내 다시 화면을 끄면 이어집니다 (남은 시간: ${remainingSec}초)"
+            statusText.text = "휴식 일시정지${facedownReason} · ${totalRestMs / 1000L}초 인정 / 10초 내 다시 화면을 끄면 이어집니다 (남은 시간: ${targetDisplay.durationText})"
 
             if (lastIntensity == CharacterIntensity.STRONG) {
                 current?.let { factory.detachPreview(it) }
@@ -484,8 +480,8 @@ class CompanionPreviewActivity : Activity() {
             } else {
                 factory.showMissionCountdownHud(
                     rec = rec,
-                    targetTimeStr = targetTimeStr,
-                    restDisplayDesc = restDisplayDesc,
+                    targetTimeStr = targetDisplay.approxEndTimeText,
+                    restDisplayDesc = targetDisplay.durationText,
                     prepareSeconds = prepareSeconds,
                     isResume = true,
                     remainingRestSeconds = remainingSec
@@ -497,7 +493,11 @@ class CompanionPreviewActivity : Activity() {
                     handler.post {
                         val locked = com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
                         if (!locked) {
-                            android.widget.Toast.makeText(applicationContext, "엎어둠 감지! 전원 버튼을 눌러 화면을 꺼주세요.", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(
+                        applicationContext,
+                        com.example.itv.presentation.components.ItvFeedbackCopy.FACEDOWN_DETECTED_LOCK_FALLBACK,
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                         }
                     }
                 }
@@ -604,7 +604,27 @@ class CompanionPreviewActivity : Activity() {
         val isStrong = (mode == "offer_strong" || (mode == "retry" && lastIntensity == CharacterIntensity.STRONG))
         val intensity = if (isStrong) CharacterIntensity.STRONG else CharacterIntensity.NORMAL
         lastIntensity = intensity
-        val rec = RestMissionCatalog.pick(snap.posture, isStrong)
+        val missionContext = MissionSelectionContext(
+            isShortform = true,
+            isStationary = snap.isStationary,
+            isDarkOrBedtime = snap.isBedtimeCandidate || snap.effectiveDarkRoom,
+            continuousUsedMs = 1_800_000L,
+            currentHour = java.time.LocalTime.now().hour,
+            posture = snap.posture
+        )
+        if (mode == "offer_normal" || mode == "offer_strong" || currentDurationOptions.isEmpty()) {
+            currentDurationOptions = RestMissionCatalog.pickOptionsByDuration(
+                posture = snap.posture,
+                isStrong = isStrong,
+                context = missionContext
+            )
+            if (mode == "offer_normal" || mode == "offer_strong") {
+                selectedDurationOption = RestDurationOption.QUICK_30S
+                missionRestDurationMs = selectedDurationOption.durationMs(useTestMode = false)
+            }
+        }
+        val rec = currentDurationOptions[selectedDurationOption]
+            ?: RestMissionCatalog.pick(snap.posture, isStrong, missionContext, durationOption = selectedDurationOption, recordCooldown = false)
         activeRecommendation = rec
 
         val scene = when (mode) {
@@ -613,7 +633,10 @@ class CompanionPreviewActivity : Activity() {
                 intensityOverride = intensity,
                 recommendation = rec
             )
-            "complete" -> factory.completion(recommendation = rec) {
+            "complete" -> factory.completion(
+                recommendation = rec,
+                durationOption = selectedDurationOption
+            ) {
                 updateStatusDisplay()
             }
             else -> {
@@ -648,7 +671,11 @@ class CompanionPreviewActivity : Activity() {
                     }
                     val locked = com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
                     if (!locked) {
-                        android.widget.Toast.makeText(applicationContext, "엎어둠 감지! 전원 버튼을 눌러 화면을 꺼주세요.", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(
+                        applicationContext,
+                        com.example.itv.presentation.components.ItvFeedbackCopy.FACEDOWN_DETECTED_LOCK_FALLBACK,
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                     }
                 }
             }
@@ -663,17 +690,61 @@ class CompanionPreviewActivity : Activity() {
         factory.disableControls(root)
 
         if (title == "쉬기") {
-            val rec = activeRecommendation ?: RestMissionCatalog.pick(tracker.snapshot.value.posture, lastIntensity == CharacterIntensity.STRONG)
-            activeRecommendation = rec
-            if (rec.isFacedownRequired) {
+            val isStrong = lastIntensity == CharacterIntensity.STRONG
+            if (currentDurationOptions.isEmpty() || currentDurationOptions.values.any { it.isFacedownRequired != isStrong }) {
+                val snap = tracker.snapshot.value
+                val missionContext = MissionSelectionContext(
+                    isShortform = true,
+                    isStationary = snap.isStationary,
+                    isDarkOrBedtime = snap.isBedtimeCandidate || snap.effectiveDarkRoom,
+                    continuousUsedMs = 1_800_000L,
+                    currentHour = java.time.LocalTime.now().hour,
+                    posture = snap.posture
+                )
+                currentDurationOptions = RestMissionCatalog.pickOptionsByDuration(
+                    posture = snap.posture,
+                    isStrong = isStrong,
+                    context = missionContext
+                )
+            }
+            val initialRec = currentDurationOptions[selectedDurationOption]
+                ?: activeRecommendation
+                ?: RestMissionCatalog.pick(tracker.snapshot.value.posture, isStrong)
+            activeRecommendation = initialRec
+            missionRestDurationMs = selectedDurationOption.durationMs(useTestMode = false)
+            if (initialRec.isFacedownRequired) {
                 tracker.onFacedownDetectedWhileScreenOn = {
                     com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
                 }
                 tracker.startFacedownMonitoring()
             }
-            val restSec = missionRestDurationMs / 1000L
-            factory.playReaction(root, "쉬기", 10L, 10L, restSec, rec) {
-                // 사용자가 "미션 확인" 버튼을 눌렀을 때
+            val initialRestSec = missionRestDurationMs / 1000L
+            val allowPicker = !isRetry && currentDurationOptions.isNotEmpty()
+            factory.playReaction(
+                root = root,
+                title = "쉬기",
+                reminderSeconds = 10L,
+                prepareSeconds = 10L,
+                restSeconds = initialRestSec,
+                recommendation = initialRec,
+                durationOptions = if (allowPicker) currentDurationOptions else emptyMap(),
+                initialDurationOption = selectedDurationOption,
+                useTestModeDurations = false,
+                onDurationOptionChanged = if (allowPicker) { option, chosenRec ->
+                    selectedDurationOption = option
+                    activeRecommendation = chosenRec
+                    missionRestDurationMs = option.durationMs(useTestMode = false)
+                    updateStatusDisplay(
+                        "휴식 시간 선택: ${option.label} (${option.bonusBadge}) · [${chosenRec.category}] ${chosenRec.title}"
+                    )
+                } else {
+                    null
+                }
+            ) {
+                // 사용자가 "미션 확인" 버튼을 눌렀을 때 최신 선택 시간과 미션으로 시작
+                val finalRec = activeRecommendation ?: initialRec
+                val finalRestSec = missionRestDurationMs / 1000L
+                val finalLabel = selectedDurationOption.displayLabel(useTestMode = false)
                 missionActive = true
                 missionAccumulatedRestMs = 0L
                 missionOffAt = 0L
@@ -681,16 +752,16 @@ class CompanionPreviewActivity : Activity() {
                 current?.let { factory.detachPreview(it) }
                 current = null
                 selected = false
-                if (rec.isFacedownRequired) {
+                if (finalRec.isFacedownRequired) {
                     tracker.onFacedownDetectedWhileScreenOn = {
                         com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
                     }
                     tracker.startFacedownMonitoring()
                 }
-                statusText.text = if (rec.isFacedownRequired) {
-                    "스마트폰을 바닥에 엎어두면 화면이 꺼지고 휴식이 시작돼요! (${restSec}초 목표)"
+                statusText.text = if (finalRec.isFacedownRequired) {
+                    "스마트폰을 바닥에 엎어두면 화면이 꺼지고 휴식이 시작돼요! (${finalLabel} · ${finalRestSec}초 목표)"
                 } else {
-                    "10초 내 화면을 끄고 휴식을 시작해주세요! (${restSec}초 목표)"
+                    "10초 내 화면을 끄고 휴식을 시작해주세요! (${finalLabel} · ${finalRestSec}초 목표)"
                 }
             }
             return

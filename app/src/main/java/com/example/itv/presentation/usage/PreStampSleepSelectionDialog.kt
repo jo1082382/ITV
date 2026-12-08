@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -355,66 +354,45 @@ internal fun PreStampSleepSelectionDialog(
     }
 
     if (manualEditing) {
-        AlertDialog(
-            onDismissRequest = { if (!saving) manualEditing = false },
-            containerColor = ItvCardSurface,
-            titleContentColor = titleColor,
-            textContentColor = bodyColor,
-            title = { Text("실제 취침 시간 직접 입력", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SleepDateTimePicker("시작", manualStart) { manualStart = it }
-                    Spacer(Modifier.height(2.dp))
-                    SleepDateTimePicker("종료", manualEnd) { manualEnd = it }
-                    manualError?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        com.example.itv.presentation.components.ItvTactileConfirmDialog(
+            onDismiss = { if (!saving) manualEditing = false },
+            title = "실제 취침 시간 직접 입력",
+            confirmLabel = if (pending.isSleepOnlyConfirm) "저장" else "적용 후 스탬프",
+            dismissLabel = "취소",
+            confirmEnabled = !saving,
+            onConfirm = {
+                try {
+                    fun toEpochMs(local: LocalDateTime): Long {
+                        val offsets = pending.zone.rules.getValidOffsets(local)
+                        require(offsets.size == 1) { "이 시간대에서 유효한 시각을 선택해 주세요." }
+                        return local.atOffset(offsets.single()).toInstant().toEpochMilli()
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !saving,
-                    onClick = {
-                        try {
-                            fun toEpochMs(local: LocalDateTime): Long {
-                                val offsets = pending.zone.rules.getValidOffsets(local)
-                                require(offsets.size == 1) { "이 시간대에서 유효한 시각을 선택해 주세요." }
-                                return local.atOffset(offsets.single()).toInstant().toEpochMilli()
-                            }
-                            val startMs = toEpochMs(manualStart)
-                            val endMs = toEpochMs(manualEnd)
-                            val conf = SleepConfirmation(
-                                date = pending.wakeDate.toString(),
-                                zoneId = pending.zone.id,
-                                choice = "SLEEP",
-                                startMs = startMs,
-                                endMs = endMs,
-                                origin = if (pending.isSleepOnlyConfirm) "AMBIGUOUS_SLEEP_MANUAL" else "PRE_STAMP_MANUAL",
-                                updatedAt = System.currentTimeMillis()
-                            )
-                            SleepConfirmationPolicy.validate(conf, System.currentTimeMillis())
-                            manualEditing = false
-                            onConfirmSleep(conf)
-                        } catch (e: Exception) {
-                            manualError = e.message ?: "날짜와 시간을 확인해 주세요."
-                        }
-                    }
-                ) {
-                    Text(
-                        if (pending.isSleepOnlyConfirm) "저장" else "적용 후 스탬프",
-                        fontWeight = FontWeight.Bold
+                    val startMs = toEpochMs(manualStart)
+                    val endMs = toEpochMs(manualEnd)
+                    val conf = SleepConfirmation(
+                        date = pending.wakeDate.toString(),
+                        zoneId = pending.zone.id,
+                        choice = "SLEEP",
+                        startMs = startMs,
+                        endMs = endMs,
+                        origin = if (pending.isSleepOnlyConfirm) "AMBIGUOUS_SLEEP_MANUAL" else "PRE_STAMP_MANUAL",
+                        updatedAt = System.currentTimeMillis()
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !saving, onClick = { manualEditing = false }) {
-                    Text("취소")
+                    SleepConfirmationPolicy.validate(conf, System.currentTimeMillis())
+                    manualEditing = false
+                    onConfirmSleep(conf)
+                } catch (e: Exception) {
+                    manualError = e.message ?: "날짜와 시간을 확인해 주세요."
                 }
             }
-        )
+        ) {
+            SleepDateTimePicker("시작", manualStart) { manualStart = it }
+            Spacer(Modifier.height(2.dp))
+            SleepDateTimePicker("종료", manualEnd) { manualEnd = it }
+            manualError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 

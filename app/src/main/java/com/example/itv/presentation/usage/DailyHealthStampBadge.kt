@@ -166,10 +166,10 @@ internal fun DailyHealthStampBadge(
     val gazeYBias = chewGazeYBias.coerceIn(-1f, 1f)
     val forgiveP = chewForgiveProgress.coerceIn(0f, 1f)
 
-    // Fast static bitmap cache path: all 37+ resting stamps on the calendar share ~10 tiny cached bitmaps
-    // -> 1 GPU drawImage call per stamp, ZERO Path/Stroke/ColorFilter allocations during scroll!
+    // Fast static bitmap cache path: all 37+ resting stamps (including IN_PROGRESS dashed clock)
+    // share ~10 tiny cached bitmaps -> 1 GPU drawImage call per stamp, ZERO SW Path Masks!
     if (p <= 0.001f && lookP <= 0.001f && forgiveP <= 0.001f &&
-        tier != DailyHealthTier.NO_DATA && tier != DailyHealthTier.IN_PROGRESS
+        tier != DailyHealthTier.NO_DATA
     ) {
         Box(
             modifier = modifier
@@ -333,17 +333,21 @@ private object StaticStampBitmapCache {
             canvas = canvas,
             size = Size(widthPx.toFloat(), heightPx.toFloat())
         ) {
-            drawRealCharacterStamp(
-                tier = tier,
-                inkStyle = inkStyle,
-                ink = ink,
-                isDark = isDark,
-                onSelectedSurface = onSelectedSurface,
-                tintFilter = tintFilter,
-                outlineBitmap = outlineBitmap,
-                character = character,
-                reactionPhase = 0f
-            )
+            if (tier == DailyHealthTier.IN_PROGRESS) {
+                drawInProgressStamp(ink)
+            } else {
+                drawRealCharacterStamp(
+                    tier = tier,
+                    inkStyle = inkStyle,
+                    ink = ink,
+                    isDark = isDark,
+                    onSelectedSurface = onSelectedSurface,
+                    tintFilter = tintFilter,
+                    outlineBitmap = outlineBitmap,
+                    character = character,
+                    reactionPhase = 0f
+                )
+            }
         }
         cache.put(key, bitmap)
         return bitmap

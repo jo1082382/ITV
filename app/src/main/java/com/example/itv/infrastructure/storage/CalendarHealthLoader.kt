@@ -174,6 +174,18 @@ internal object CalendarHealthLoader {
         synchronized(cacheLock) {
             monthCache.clear()
         }
+        pruneIdleMutexes(forceAll = true)
+    }
+
+    private fun pruneIdleMutexes(forceAll: Boolean) {
+        if (!forceAll && inFlightKeyMutexes.size <= 24) return
+        val iterator = inFlightKeyMutexes.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (!entry.value.isLocked) {
+                iterator.remove()
+            }
+        }
     }
 
     /**
@@ -311,19 +323,23 @@ internal object CalendarHealthLoader {
             getCachedMonth(viewMonth, today, stampedDates)?.let { return@withContext it }
         }
         val keyMutex = inFlightKeyMutexes.computeIfAbsent(cacheKey) { Mutex() }
-        keyMutex.withLock {
-            if (!forceRefresh) {
-                getCachedMonth(viewMonth, today, stampedDates)?.let { return@withLock it }
+        try {
+            keyMutex.withLock {
+                if (!forceRefresh) {
+                    getCachedMonth(viewMonth, today, stampedDates)?.let { return@withLock it }
+                }
+                loadMonthInternal(
+                    appCtx = appCtx,
+                    zone = zone,
+                    today = today,
+                    viewMonth = viewMonth,
+                    todayReport = todayReport,
+                    existingNightReport = existingNightReport,
+                    stampedDates = stampedDates
+                )
             }
-            loadMonthInternal(
-                appCtx = appCtx,
-                zone = zone,
-                today = today,
-                viewMonth = viewMonth,
-                todayReport = todayReport,
-                existingNightReport = existingNightReport,
-                stampedDates = stampedDates
-            )
+        } finally {
+            pruneIdleMutexes(forceAll = false)
         }
     }
 
@@ -424,6 +440,19 @@ internal object CalendarHealthLoader {
         }.getOrNull()
 
         val baselineBedtimeMin = globalEstimatedBedtimeMin ?: goalBedtimeMin
+
+        val weeklyRhythmSummary = SleepSummaryPolicy.computeWeeklySleepRhythmSummary(
+            today = today,
+            segments = segments,
+            confirmations = sleepConfirmations,
+            zone = zone
+        )
+        val regularityAssessment = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.assessRegularity(
+            recordedDays = weeklyRhythmSummary.recordedDays,
+            bedtimeSpreadMinutes = weeklyRhythmSummary.bedtimeSpreadMinutes,
+            debugForceIrregular = com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                .getDebugForceIrregular(appCtx)
+        )
 
         // 5. Phone sessions & hourly distributions for the visible month (+ 1 day padding on both ends for sleep-cycle boundaries)
         val monthStart = viewMonth.atDay(1)
@@ -859,6 +888,8 @@ internal object CalendarHealthLoader {
                 date.dayOfWeek == DayOfWeek.SATURDAY ||
                 date.dayOfWeek == DayOfWeek.SUNDAY
             val dismissStatus = dismissStore.getStatus(date)
+            val nightOverride = com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                .getOverrideForNightDate(appCtx, date)
 
             val ctx = DailyHealthContext(
                 date = date,
@@ -895,7 +926,11 @@ internal object CalendarHealthLoader {
                 baselinePhoneDailySampleDays = baselinePhoneDailySampleDays,
                 isRestDay = isRestDay,
                 dismissPenaltyPoints = dismissStatus.totalPenaltyPoints,
-                penalizedDismissCount = dismissStatus.penalizedDismissCount
+                penalizedDismissCount = dismissStatus.penalizedDismissCount,
+                tonightOverrideSource = nightOverride?.source,
+                tonightOverrideKind = nightOverride?.kind,
+                tonightOverrideShiftMinutes = nightOverride?.shiftMinutes ?: 0,
+                isIrregularBedtimePattern = regularityAssessment.isIrregularPattern
             )
 
             val assessment = DailyHealthEvaluator.evaluate(ctx)

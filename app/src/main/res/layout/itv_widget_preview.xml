@@ -5,7 +5,7 @@
     android:background="@drawable/itv_widget_card_bg"
     android:gravity="center_horizontal"
     android:orientation="vertical"
-    android:padding="10dp">
+    android:padding="9dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -34,6 +34,11 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:background="@drawable/itv_widget_pill_bg"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
             android:text="해맑"
             android:textColor="#15803D"
             android:textSize="10.5sp"
@@ -41,13 +46,16 @@
     </LinearLayout>
 
     <ImageView
-        android:layout_width="68dp"
-        android:layout_height="68dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="2dp"
         android:contentDescription="@string/itv_status_widget_label"
         android:scaleType="fitCenter"
-        android:src="@drawable/itv_puppy_face" />
+        android:src="@drawable/itv_puppy_face"
+        android:minWidth="92dp"
+        android:minHeight="92dp" />
 
     <TextView
         android:layout_width="wrap_content"

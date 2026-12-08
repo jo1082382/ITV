@@ -1,9 +1,15 @@
 package com.example.itv.presentation.usage
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -14,6 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -24,6 +33,7 @@ import com.example.itv.presentation.components.ItvGreen
 import com.example.itv.presentation.components.ItvLine
 import com.example.itv.presentation.components.ItvMint
 import com.example.itv.presentation.components.LocalDarkTheme
+import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
@@ -69,9 +79,6 @@ fun UsageCalendarSection(
         MonthlyUsageArchiveStore.getAllDailyRecords(context)
     }
 
-    val daysInMonth = viewMonth.lengthOfMonth()
-    val firstDayOfWeek = viewMonth.atDay(1).dayOfWeek.value % 7 // 0 for Sunday, 1 for Monday...
-
     val monthRecords = remember(viewMonth, dailyRecords, todayTotalMs) {
         val ymPrefix = viewMonth.toString()
         val map = dailyRecords.filterKeys { it.startsWith(ymPrefix) }.toMutableMap()
@@ -87,75 +94,83 @@ fun UsageCalendarSection(
         map
     }
 
-    OutlinedCard(
+    val currentYearMonth = remember(today) { YearMonth.from(today) }
+    val pagerScope = rememberCoroutineScope()
+    val usagePagerState = rememberPagerState(
+        initialPage = CalendarMonthPagerPolicy.pageForMonth(viewMonth, currentYearMonth),
+        pageCount = { CalendarMonthPagerPolicy.TOTAL_MONTH_PAGES }
+    )
+    com.example.itv.presentation.components.PauseSeasonalMotionWhileActive(
+        active = usagePagerState.isScrollInProgress
+    )
+
+    LaunchedEffect(usagePagerState, currentYearMonth) {
+        snapshotFlow { usagePagerState.settledPage }.collect { page ->
+            val pagedMonth = CalendarMonthPagerPolicy.monthForPage(page, currentYearMonth)
+            if (currentMonth != pagedMonth.toString()) {
+                currentMonth = pagedMonth.toString()
+            }
+        }
+    }
+
+    LaunchedEffect(viewMonth, currentYearMonth) {
+        val targetPage = CalendarMonthPagerPolicy.pageForMonth(viewMonth, currentYearMonth)
+        if (usagePagerState.settledPage != targetPage && !usagePagerState.isScrollInProgress) {
+            usagePagerState.scrollToPage(targetPage)
+        }
+    }
+
+    val usageSwipeSpec = remember {
+        tween<Float>(durationMillis = 420, easing = FastOutSlowInEasing)
+    }
+
+    com.example.itv.presentation.components.ItvTactileCard(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = RecordContentGreen,
-            contentColor = CardInk
-        )
+        shape = RoundedCornerShape(22.dp),
+        containerColor = RecordContentGreen,
+        contentColor = CardInk,
+        borderColor = com.example.itv.presentation.components.ItvInkBorder,
+        shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Month Navigation Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = CardInk
-                    )
-                    if (viewMonth != YearMonth.from(today)) {
-                        TextButton(
-                            onClick = {
-                                currentMonth = YearMonth.from(today).toString()
-                                selectedDateStr = today.toString()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("오늘", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ItvGreen)
-                        }
+            // Isolated header reads pagerState.currentPage locally so the grid never recomposes mid-swipe.
+            UsageCalendarMonthHeader(
+                pagerState = usagePagerState,
+                currentYearMonth = currentYearMonth,
+                isDark = isDark,
+                onTodayClick = {
+                    selectedDateStr = today.toString()
+                    pagerScope.launch {
+                        usagePagerState.animateScrollToPage(
+                            page = CalendarMonthPagerPolicy.LATEST_PAGE_INDEX,
+                            animationSpec = usageSwipeSpec
+                        )
+                    }
+                },
+                onPrevClick = {
+                    pagerScope.launch {
+                        usagePagerState.animateScrollToPage(
+                            page = (usagePagerState.currentPage - 1).coerceAtLeast(0),
+                            animationSpec = usageSwipeSpec
+                        )
+                    }
+                },
+                onNextClick = {
+                    pagerScope.launch {
+                        usagePagerState.animateScrollToPage(
+                            page = (usagePagerState.currentPage + 1)
+                                .coerceAtMost(CalendarMonthPagerPolicy.LATEST_PAGE_INDEX),
+                            animationSpec = usageSwipeSpec
+                        )
                     }
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilledTonalIconButton(
-                        onClick = { currentMonth = viewMonth.minusMonths(1).toString() },
-                        modifier = Modifier.size(36.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (isDark) Color(0xFF2C392F) else Color.White
-                        )
-                    ) {
-                        Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
-                    }
-                    FilledTonalIconButton(
-                        onClick = {
-                            if (viewMonth < YearMonth.from(today)) {
-                                currentMonth = viewMonth.plusMonths(1).toString()
-                            }
-                        },
-                        enabled = viewMonth < YearMonth.from(today),
-                        modifier = Modifier.size(36.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (isDark) Color(0xFF2C392F) else Color.White,
-                            disabledContainerColor = (if (isDark) Color(0xFF2C392F) else Color.White).copy(alpha = 0.4f)
-                        )
-                    ) {
-                        Text("›", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
-                    }
-                }
-            }
+            )
 
             // Legend & Status Hint
             Surface(
@@ -170,7 +185,7 @@ fun UsageCalendarSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "💡 색이 들어온 날짜는 사용 기록이 있는 날입니다",
+                        "색이 들어온 날짜는 사용 기록이 있는 날이에요 · 좌우로 밀어 월을 넘길 수 있어요",
                         style = MaterialTheme.typography.labelSmall,
                         color = CardSubInk
                     )
@@ -200,42 +215,78 @@ fun UsageCalendarSection(
                 }
             }
 
-            // Calendar Days Grid (7 columns)
-            val totalSlots = firstDayOfWeek + daysInMonth
-            val rowsCount = (totalSlots + 6) / 7
+            // Calendar Days Grid (7 columns) powered by real HorizontalPager
+            HorizontalPager(
+                state = usagePagerState,
+                beyondViewportPageCount = 1,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = usagePagerState,
+                    snapAnimationSpec = usageSwipeSpec,
+                    snapPositionalThreshold = 0.25f
+                ),
+                verticalAlignment = Alignment.Top,
+                modifier = Modifier.fillMaxWidth()
+            ) { page ->
+                UsagePagerPageSemanticsGuard(
+                    pagerState = usagePagerState,
+                    page = page
+                ) {
+                val pageMonth = CalendarMonthPagerPolicy.monthForPage(page, currentYearMonth)
+                val pageDaysInMonth = pageMonth.lengthOfMonth()
+                val pageFirstDow = pageMonth.atDay(1).dayOfWeek.value % 7
+                val pageMonthRecords = remember(pageMonth, dailyRecords, todayTotalMs) {
+                    val ymPrefix = pageMonth.toString()
+                    val map = dailyRecords.filterKeys { it.startsWith(ymPrefix) }.toMutableMap()
+                    if (pageMonth == currentYearMonth && todayTotalMs > 0L) {
+                        val todayKey = today.toString()
+                        val existing = map[todayKey]
+                        map[todayKey] = (existing ?: DailyArchiveRecord(
+                            date = todayKey,
+                            totalPhoneMs = todayTotalMs,
+                            shortformMs = 0L
+                        )).copy(totalPhoneMs = maxOf(existing?.totalPhoneMs ?: 0L, todayTotalMs))
+                    }
+                    map
+                }
+                val totalSlots = pageFirstDow + pageDaysInMonth
+                val rowsCount = (totalSlots + 6) / 7
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (rowIndex in 0 until rowsCount) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        for (colIndex in 0 until 7) {
-                            val slotIndex = rowIndex * 7 + colIndex
-                            val dayNum = slotIndex - firstDayOfWeek + 1
-                            if (dayNum in 1..daysInMonth) {
-                                val date = viewMonth.atDay(dayNum)
-                                val dateKey = date.toString()
-                                val record = monthRecords[dateKey]
-                                val hasData = (record != null && (record.totalPhoneMs > 0L || record.shortformMs > 0L)) ||
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (rowIndex in 0 until rowsCount) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { isTraversalGroup = true },
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            for (colIndex in 0 until 7) {
+                                val slotIndex = rowIndex * 7 + colIndex
+                                val dayNum = slotIndex - pageFirstDow + 1
+                                if (dayNum in 1..pageDaysInMonth) {
+                                    val date = pageMonth.atDay(dayNum)
+                                    val dateKey = date.toString()
+                                    val record = pageMonthRecords[dateKey]
+                                    val hasData = (record != null && (record.totalPhoneMs > 0L || record.shortformMs > 0L)) ||
                                         (date == today && todayTotalMs > 0L)
-                                val isToday = date == today
-                                val isSelected = date == selectedDate
+                                    val isToday = date == today
+                                    val isSelected = date == selectedDate
 
-                                CalendarDayCell(
-                                    day = dayNum,
-                                    dayOfWeek = date.dayOfWeek,
-                                    hasData = hasData,
-                                    isToday = isToday,
-                                    isSelected = isSelected,
-                                    onClick = { selectedDateStr = dateKey },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            } else {
-                                Spacer(Modifier.weight(1f))
+                                    CalendarDayCell(
+                                        day = dayNum,
+                                        dayOfWeek = date.dayOfWeek,
+                                        hasData = hasData,
+                                        isToday = isToday,
+                                        isSelected = isSelected,
+                                        onClick = { selectedDateStr = dateKey },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
+                }
                 }
             }
 
@@ -532,3 +583,92 @@ private fun formatShortDuration(ms: Long): String {
         else -> "${m}분"
     }
 }
+
+@Composable
+private fun UsagePagerPageSemanticsGuard(
+    pagerState: PagerState,
+    page: Int,
+    content: @Composable () -> Unit
+) {
+    val suppressSemantics by remember(pagerState, page) {
+        derivedStateOf { pagerState.isScrollInProgress || pagerState.settledPage != page }
+    }
+    Box(
+        modifier = if (suppressSemantics) Modifier.clearAndSetSemantics {} else Modifier
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun UsageCalendarMonthHeader(
+    pagerState: PagerState,
+    currentYearMonth: YearMonth,
+    isDark: Boolean,
+    onTodayClick: () -> Unit,
+    onPrevClick: () -> Unit,
+    onNextClick: () -> Unit
+) {
+    val canGoPrev by remember(pagerState) {
+        derivedStateOf { pagerState.currentPage > 0 }
+    }
+    val canGoNext by remember(pagerState) {
+        derivedStateOf { pagerState.currentPage < CalendarMonthPagerPolicy.LATEST_PAGE_INDEX }
+    }
+    val headerMonth by remember(pagerState, currentYearMonth) {
+        derivedStateOf {
+            CalendarMonthPagerPolicy.monthForPage(pagerState.currentPage, currentYearMonth)
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "${headerMonth.year}년 ${headerMonth.monthValue}월",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = CardInk
+            )
+            if (headerMonth != currentYearMonth) {
+                TextButton(
+                    onClick = onTodayClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("오늘", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ItvGreen)
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilledTonalIconButton(
+                onClick = { if (canGoPrev) onPrevClick() },
+                enabled = canGoPrev,
+                modifier = Modifier.size(36.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = if (isDark) Color(0xFF2C392F) else Color.White
+                )
+            ) {
+                Text("‹", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
+            }
+            FilledTonalIconButton(
+                onClick = { if (canGoNext) onNextClick() },
+                enabled = canGoNext,
+                modifier = Modifier.size(36.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = if (isDark) Color(0xFF2C392F) else Color.White,
+                    disabledContainerColor = (if (isDark) Color(0xFF2C392F) else Color.White).copy(alpha = 0.4f)
+                )
+            ) {
+                Text("›", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CardInk)
+            }
+        }
+    }
+}
+

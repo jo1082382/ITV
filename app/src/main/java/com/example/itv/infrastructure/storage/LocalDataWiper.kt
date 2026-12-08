@@ -137,9 +137,12 @@ internal object LocalDataWiper {
         // 4. Reset in-memory StateFlow / singleton preference stores
         runCatching { DailyStampPrefs.clear(appCtx) }
         runCatching { com.example.itv.infrastructure.sleep.SleepWakeCycleStore.clear(appCtx) }
+        runCatching { com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.clearAll(appCtx) }
+        runCatching { com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.clearMockAlarm(appCtx) }
         runCatching { UserRewardStore.reset(appCtx) }
         runCatching { CalendarRewardStore.reset(appCtx) }
         runCatching { LevelRewardStore.reset(appCtx) }
+        runCatching { com.example.itv.infrastructure.reward.CompanionCareStore.reset(appCtx) }
         runCatching { StampInkStyleStore.clearAll(appCtx) }
         runCatching { AppGuideTutorialPrefs.reset(appCtx) }
         runCatching { AppCustomizationStore.reset(appCtx) }

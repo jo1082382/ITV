@@ -390,4 +390,187 @@ internal object SleepSummaryPolicy {
             recommendedEndMinute = defaultRange.endMinute
         )
     }
+
+    enum class BedtimeCountdownPhase {
+        DAYTIME,
+        PRE_BEDTIME,
+        IN_WINDOW,
+        PAST_DEADLINE
+    }
+
+    data class BedtimeCountdownState(
+        val phase: BedtimeCountdownPhase,
+        val headline: String,
+        val subLabel: String,
+        val coachMessage: String,
+        val progress: Float
+    )
+
+    data class WeeklySleepRhythmSummary(
+        val recordedDays: Int,
+        val healthySleepDays: Int,
+        val bedtimeSpreadMinutes: Int?,
+        val stabilityLabel: String
+    )
+
+    private fun formatCompactHourMinute(totalMinutes: Int): String {
+        val safe = totalMinutes.coerceAtLeast(0)
+        val h = safe / 60
+        val m = safe % 60
+        return when {
+            h > 0 && m > 0 -> "${h}시간 ${m}분"
+            h > 0 -> "${h}시간"
+            else -> "${m}분"
+        }
+    }
+
+    /**
+     * 현재 시각과 권장 취침 구간(예: 23:30~00:30)을 비교해
+     * 남은 시간 카운트다운, 진행률, 단계별 강아지 한 줄 코멘트를 산출합니다.
+     */
+    fun evaluateBedtimeCountdown(
+        target: AdaptiveBedtimeTarget,
+        now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault())
+    ): BedtimeCountdownState {
+        val nowMin = now.hour * 60 + now.minute
+        val startMin = target.recommendedStartMinuteOfDay
+        val endMin = target.recommendedEndMinuteOfDay
+        val wakeMin = ((target.expectedWakeHour * 60 + target.expectedWakeMinute) % 1440 + 1440) % 1440
+        val rangeWidth = (((endMin - startMin) % 1440 + 1440) % 1440).coerceAtLeast(1)
+
+        // 권장 취침 시작 시각 기준 부호 있는 거리 (-720..+719분)
+        val diffFromStart = ((nowMin - startMin + 720) % 1440 + 1440) % 1440 - 720
+        val wakeStr = "%02d:%02d".format(target.expectedWakeHour, target.expectedWakeMinute)
+        val startStr = "%02d:%02d".format(target.recommendedHour, target.recommendedMinute)
+
+        return when {
+            diffFromStart in 0 until rangeWidth -> {
+                val remainToEnd = (rangeWidth - diffFromStart).coerceAtLeast(1)
+                val windowProgress = (0.88f + 0.12f * (diffFromStart.toFloat() / rangeWidth.toFloat())).coerceIn(0.88f, 1f)
+                BedtimeCountdownState(
+                    phase = BedtimeCountdownPhase.IN_WINDOW,
+                    headline = "지금이 권장 취침 골든타임 ✨",
+                    subLabel = "마감까지 ${formatCompactHourMinute(remainToEnd)} 남음",
+                    coachMessage = "지금 잠들면 내일 ${wakeStr}에 개운하게 일어날 수 있어요!",
+                    progress = windowProgress
+                )
+            }
+            diffFromStart in rangeWidth..300 -> {
+                val pastEnd = (diffFromStart - rangeWidth).coerceAtLeast(0)
+                val headline = if (pastEnd == 0) {
+                    "권장 취침 마감 시각이에요 🌙"
+                } else {
+                    "권장 취침 마감 +${formatCompactHourMinute(pastEnd)}"
+                }
+                BedtimeCountdownState(
+                    phase = BedtimeCountdownPhase.PAST_DEADLINE,
+                    headline = headline,
+                    subLabel = "권장 ${target.formatRecommendedRange()}",
+                    coachMessage = "조금 늦어졌어요 · 지금 폰을 내려놓고 푹 쉬는 게 좋아요",
+                    progress = 1f
+                )
+            }
+            else -> {
+                val minutesUntilStart = ((startMin - nowMin) % 1440 + 1440) % 1440
+                val wakeToStart = (((startMin - wakeMin) % 1440 + 1440) % 1440).coerceAtLeast(60)
+                val elapsedSinceWake = ((nowMin - wakeMin) % 1440 + 1440) % 1440
+                val rawProgress = if (elapsedSinceWake <= wakeToStart) {
+                    elapsedSinceWake.toFloat() / wakeToStart.toFloat()
+                } else {
+                    0.06f
+                }
+                val clampedProgress = rawProgress.coerceIn(0.05f, 0.87f)
+                if (minutesUntilStart <= 90) {
+                    BedtimeCountdownState(
+                        phase = BedtimeCountdownPhase.PRE_BEDTIME,
+                        headline = "취침 준비 · ${formatCompactHourMinute(minutesUntilStart)} 후 시작",
+                        subLabel = "권장 ${target.formatRecommendedRange()}",
+                        coachMessage = "곧 취침 시간이에요 · 화면 밝기를 줄이고 쉴 준비를 해봐요",
+                        progress = clampedProgress.coerceAtLeast(0.72f)
+                    )
+                } else {
+                    BedtimeCountdownState(
+                        phase = BedtimeCountdownPhase.DAYTIME,
+                        headline = "권장 취침까지 ${formatCompactHourMinute(minutesUntilStart)}",
+                        subLabel = "권장 ${target.formatRecommendedRange()}",
+                        coachMessage = "오늘 밤 ${startStr}쯤 천천히 하루를 마무리해 볼까요?",
+                        progress = clampedProgress
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 최근 7일(today 포함) 수면 기록을 집계해 7시간+ 꿀잠 일수와 취침 시각 규칙성(원형 RMS 편차)을 계산합니다.
+     */
+    fun computeWeeklySleepRhythmSummary(
+        today: LocalDate,
+        segments: List<NightSegment>,
+        confirmations: Map<String, SleepConfirmation>,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): WeeklySleepRhythmSummary {
+        val segmentsByDate = buildMap<LocalDate, NightSegment> {
+            for (seg in segments) {
+                if (seg.end != null && !containsKey(seg.wakeDate)) put(seg.wakeDate, seg)
+            }
+        }
+
+        var recordedDays = 0
+        var healthySleepDays = 0
+        val bedtimeStartMsList = mutableListOf<Long>()
+
+        for (offset in 0L..6L) {
+            val date = today.minusDays(offset)
+            val conf = confirmations[date.toString()]
+            if (conf != null) {
+                if (conf.choice == "NOT_SLEEP") continue
+                if (conf.startMs != null && conf.endMs != null && conf.endMs > conf.startMs) {
+                    val durMin = (conf.endMs - conf.startMs) / 60_000L
+                    recordedDays++
+                    if (durMin >= RECOMMENDED_SLEEP_MIN_MINUTES) healthySleepDays++
+                    bedtimeStartMsList.add(conf.startMs)
+                    continue
+                }
+            }
+            val seg = segmentsByDate[date] ?: continue
+            val endMs = seg.end ?: continue
+            if (endMs <= seg.start) continue
+            val durMin = ((endMs - seg.start) / 60_000L)
+            recordedDays++
+            if (durMin >= RECOMMENDED_SLEEP_MIN_MINUTES) healthySleepDays++
+            bedtimeStartMsList.add(seg.start)
+        }
+
+        val spreadMinutes: Int? = if (bedtimeStartMsList.size >= 2) {
+            val (avgH, avgM) = circularAverageMinute(bedtimeStartMsList, zone)
+            val avgMinOfDay = avgH * 60.0 + avgM
+            var sumSq = 0.0
+            for (ms in bedtimeStartMsList) {
+                val lt = Instant.ofEpochMilli(ms).atZone(zone).toLocalTime()
+                val m = lt.hour * 60.0 + lt.minute
+                var diff = (m - avgMinOfDay) % 1440.0
+                if (diff > 720.0) diff -= 1440.0
+                if (diff < -720.0) diff += 1440.0
+                sumSq += diff * diff
+            }
+            kotlin.math.round(kotlin.math.sqrt(sumSq / bedtimeStartMsList.size)).toInt()
+        } else {
+            null
+        }
+
+        val stabilityLabel = when {
+            spreadMinutes == null -> "기록 쌓는 중"
+            spreadMinutes <= 30 -> "±${spreadMinutes}분 · 안정"
+            spreadMinutes <= 60 -> "±${spreadMinutes}분 · 양호"
+            else -> "±${spreadMinutes}분 · 변동 큼"
+        }
+
+        return WeeklySleepRhythmSummary(
+            recordedDays = recordedDays,
+            healthySleepDays = healthySleepDays,
+            bedtimeSpreadMinutes = spreadMinutes,
+            stabilityLabel = stabilityLabel
+        )
+    }
 }

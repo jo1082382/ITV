@@ -1,6 +1,8 @@
 package com.example.itv.presentation.shop
 
-import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,11 +17,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -27,16 +31,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -50,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -84,13 +93,22 @@ import com.example.itv.presentation.components.ItvInkShadow
 import com.example.itv.presentation.components.ItvInsetSurface
 import com.example.itv.presentation.components.ItvLine
 import com.example.itv.presentation.components.ItvMint
+import com.example.itv.presentation.components.ItvSeasonalBackground
+import com.example.itv.presentation.components.ItvSeasonalForegroundOverlay
+import com.example.itv.presentation.components.ItvSeasonalRoofTopAccent
+import com.example.itv.presentation.components.ItvSeasonalTitleSignboard
 import com.example.itv.presentation.components.ItvTactileButton
 import com.example.itv.presentation.components.ItvTactileCard
 import com.example.itv.presentation.components.ItvTactileDialog
 import com.example.itv.presentation.components.LocalDarkTheme
+import com.example.itv.presentation.components.LocalSeasonalAnimationController
 import com.example.itv.presentation.components.PauseSeasonalMotionWhileActive
 import com.example.itv.presentation.components.PuppyFaceMascot
+import com.example.itv.presentation.components.SeasonalAnimationController
+import com.example.itv.presentation.components.SeasonalClockDriver
 import com.example.itv.presentation.components.calendarPaperBackdrop
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 private val PlusGoldAccent = Color(0xFFC58A1E)
 private val PlusGoldBgLight = Color(0xFFFFF6DE)
@@ -169,6 +187,10 @@ fun AppCustomizationShopDialog(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+            com.example.itv.presentation.components.ItvToastHost(
+            bottomOffset = 88.dp,
+            isDialogOverlay = true
+        )
         }
     }
 }
@@ -257,35 +279,57 @@ private fun AppCustomizationShopContent(
     }
     var previewBubble by remember(effectiveBubble) { mutableStateOf(effectiveBubble) }
     var previewCalendar by remember(effectiveCalendar) { mutableStateOf(effectiveCalendar) }
+    var previewSeason by remember(effectiveSeason) { mutableStateOf(effectiveSeason) }
     var showPlusInfoDialog by remember { mutableStateOf(false) }
 
     val plusBg = if (isDark) PlusGoldBgDark else PlusGoldBgLight
     val plusText = if (isDark) Color(0xFFFFD878) else Color(0xFF8C5A08)
 
     Column(modifier = modifier.fillMaxSize()) {
-                    // 1. 상단 헤더: 타이틀 + 보유 포인트 + Plus 뱃지 + (모달일 때만) 닫기
+                    // 1. 슬림 상단 헤더: 타이틀 + 보유 포인트·Plus 칩 통합 + 모드 전환 + 카테고리
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(ItvCardSurface.copy(alpha = if (showCloseButton) 1f else 0.94f))
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .background(ItvCardSurface.copy(alpha = if (showCloseButton) 1f else 0.96f))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Text(
+                                text = if (shopMode == ShopMode.SHOP) "🛍️ 꾸미기 상점" else "🎨 내 꾸미기",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = if (shopMode == ShopMode.SHOP) "🛍️ 앱 꾸미기 상점" else "🎨 내 꾸미기",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                // 보유 포인트 칩 (상점·내 꾸미기 모두 상시 확인)
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ItvMint,
+                                    border = BorderStroke(1.2.dp, ItvLine)
+                                ) {
+                                    Text(
+                                        text = "🪙 ${userReward.currentPoints} P",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = ItvGreen,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+
+                                // ITV Plus 상태/혜택 칩
                                 Surface(
                                     onClick = { showPlusInfoDialog = true },
                                     shape = RoundedCornerShape(999.dp),
@@ -296,33 +340,38 @@ private fun AppCustomizationShopContent(
                                     )
                                 ) {
                                     Text(
-                                        text = if (isPlusActive) "✦ Plus 활성" else "✦ Plus 혜택",
+                                        text = if (isPlusActive) {
+                                            "✦ Plus +${AppCustomizationPolicy.PLUS_POINT_BONUS_PERCENT}%"
+                                        } else {
+                                            "✦ Plus"
+                                        },
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.ExtraBold,
                                         color = if (isPlusActive) plusText else PlusPurpleAccent,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
-                            }
 
-                            if (showCloseButton && onClose != null) {
-                                ItvTactileButton(
-                                    onClick = onClose,
-                                    shape = RoundedCornerShape(12.dp),
-                                    containerColor = ItvInsetSurface,
-                                    borderColor = ItvInkBorder,
-                                    shadowColor = ItvInkShadow,
-                                    borderWidth = 1.4.dp,
-                                    shadowOffsetX = 1.dp,
-                                    shadowOffsetY = 2.dp
-                                ) {
-                                    Text(
-                                        text = "닫기",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
+                                if (showCloseButton && onClose != null) {
+                                    ItvTactileButton(
+                                        onClick = onClose,
+                                        shape = RoundedCornerShape(11.dp),
+                                        containerColor = ItvInsetSurface,
+                                        borderColor = ItvInkBorder,
+                                        shadowColor = ItvInkShadow,
+                                        borderWidth = 1.4.dp,
+                                        shadowOffsetX = 1.dp,
+                                        shadowOffsetY = 2.dp
+                                    ) {
+                                        Text(
+                                            text = "닫기",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -331,9 +380,9 @@ private fun AppCustomizationShopContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(13.dp))
                                 .background(ItvInsetSurface)
-                                .border(1.2.dp, ItvLine, RoundedCornerShape(14.dp))
+                                .border(1.2.dp, ItvLine, RoundedCornerShape(13.dp))
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -343,80 +392,43 @@ private fun AppCustomizationShopContent(
                             Surface(
                                 onClick = { shopMode = ShopMode.SHOP },
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(11.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = if (isShopSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                border = if (isShopSelected) BorderStroke(1.5.dp, ItvGreen) else null
+                                border = if (isShopSelected) BorderStroke(1.4.dp, ItvGreen) else null
                             ) {
                                 Text(
                                     text = "🛍️ 상점",
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.2.sp,
                                     fontWeight = if (isShopSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     color = if (isShopSelected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 7.dp)
+                                        .padding(vertical = 6.dp)
                                 )
                             }
 
                             Surface(
                                 onClick = { shopMode = ShopMode.MY_DECOR },
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(11.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = if (isDecorSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                border = if (isDecorSelected) BorderStroke(1.5.dp, ItvGreen) else null
+                                border = if (isDecorSelected) BorderStroke(1.4.dp, ItvGreen) else null
                             ) {
                                 Text(
                                     text = "🎨 내 꾸미기 ($usableDecorTotalCount)",
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.2.sp,
                                     fontWeight = if (isDecorSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     color = if (isDecorSelected) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 7.dp)
+                                        .padding(vertical = 6.dp)
                                 )
                             }
                         }
 
                         if (shopMode == ShopMode.SHOP) {
-                            // 보유 포인트 & 보너스 상태 바
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = ItvMint,
-                                    border = BorderStroke(1.2.dp, ItvLine)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Text(text = "🪙", fontSize = 13.sp)
-                                        Text(
-                                            text = "${userReward.currentPoints} P 보유",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = ItvGreen
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = if (isPlusActive) {
-                                        "구독 보너스 +${AppCustomizationPolicy.PLUS_POINT_BONUS_PERCENT}% 적용 중"
-                                    } else {
-                                        "포인트로 모은 아이템은 영구 소장!"
-                                    },
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
                             // 4개 카테고리 탭
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -427,19 +439,19 @@ private fun AppCustomizationShopContent(
                                     Surface(
                                         onClick = { selectedTabIndex = tab.index },
                                         modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(13.dp),
                                         color = if (selected) MaterialTheme.colorScheme.primaryContainer else ItvInsetSurface,
                                         border = BorderStroke(
-                                            width = if (selected) 1.6.dp else 1.dp,
+                                            width = if (selected) 1.5.dp else 1.dp,
                                             color = if (selected) ItvGreen else ItvLine
                                         )
                                     ) {
                                         Column(
-                                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 2.dp),
+                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            verticalArrangement = Arrangement.spacedBy(1.5.dp)
                                         ) {
-                                            Text(text = tab.emoji, fontSize = 15.sp)
+                                            Text(text = tab.emoji, fontSize = 14.5.sp)
                                             Text(
                                                 text = tab.label,
                                                 fontSize = 10.5.sp,
@@ -455,7 +467,7 @@ private fun AppCustomizationShopContent(
                         }
                     }
 
-                    HorizontalDivider(thickness = 1.2.dp, color = ItvLine)
+                    HorizontalDivider(thickness = 1.3.dp, color = ItvInkBorder.copy(alpha = 0.25f))
 
                     // 2. 모드/탭별 콘텐츠
                     Box(
@@ -478,38 +490,34 @@ private fun AppCustomizationShopContent(
                                 trialStatus = trialStatus,
                                 onEquipBubble = { style ->
                                     if (AppCustomizationStore.equipBubbleStyle(context, style)) {
-                                        Toast.makeText(
+                                        com.example.itv.presentation.components.ItvToast.success(
                                             context,
-                                            "${style.emoji} '${style.title}' 말풍선을 적용했어요!",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                            com.example.itv.presentation.components.ItvFeedbackCopy.bubbleEquipped(style.title)
+                                        )
                                     }
                                 },
                                 onEquipCalendar = { theme ->
                                     if (AppCustomizationStore.equipCalendarTheme(context, theme)) {
-                                        Toast.makeText(
+                                        com.example.itv.presentation.components.ItvToast.success(
                                             context,
-                                            "${theme.emoji} '${theme.title}' 테마를 적용했어요!",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                            com.example.itv.presentation.components.ItvFeedbackCopy.calendarThemeEquipped(theme.title)
+                                        )
                                     }
                                 },
                                 onEquipSeason = { mode ->
                                     if (AppCustomizationStore.equipSeason(context, mode)) {
-                                        Toast.makeText(
+                                        com.example.itv.presentation.components.ItvToast.success(
                                             context,
-                                            "${mode.emoji} '${mode.label}' 계절 배경을 적용했어요!",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                            com.example.itv.presentation.components.ItvFeedbackCopy.seasonEquipped(mode)
+                                        )
                                     }
                                 },
                                 onEquipStampStyle = { style ->
                                     if (StampInkStyleStore.selectStyle(context, style, calendarSnap.bestStreak)) {
-                                        Toast.makeText(
+                                        com.example.itv.presentation.components.ItvToast.success(
                                             context,
-                                            "${style.emoji} '${style.title}' 도장 테두리를 적용했어요!",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                            com.example.itv.presentation.components.ItvFeedbackCopy.stampStyleEquipped(style.title)
+                                        )
                                     }
                                 },
                                 onOpenShopCategory = { targetTab ->
@@ -534,11 +542,10 @@ private fun AppCustomizationShopContent(
                                     when {
                                         usable -> {
                                             if (AppCustomizationStore.equipBubbleStyle(context, style)) {
-                                                Toast.makeText(
+                                                com.example.itv.presentation.components.ItvToast.success(
                                                     context,
-                                                    "${style.emoji} '${style.title}' 말풍선을 적용했어요!",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
+                                                    com.example.itv.presentation.components.ItvFeedbackCopy.bubbleEquipped(style.title)
+                                                )
                                             }
                                         }
                                         style.accessPolicy == CustomizationAccessPolicy.PLUS_ONLY -> {
@@ -547,18 +554,16 @@ private fun AppCustomizationShopContent(
                                         else -> {
                                             when (AppCustomizationStore.purchaseBubbleStyle(context, style)) {
                                                 is CustomizationPurchaseResult.Purchased -> {
-                                                    Toast.makeText(
+                                                    com.example.itv.presentation.components.ItvToast.success(
                                                         context,
-                                                        "🎉 '${style.title}' 말풍선을 해금하고 바로 적용했어요!",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                        com.example.itv.presentation.components.ItvFeedbackCopy.bubblePurchased(style.title)
+                                                    )
                                                 }
                                                 CustomizationPurchaseResult.InsufficientPoints -> {
-                                                    Toast.makeText(
+                                                    com.example.itv.presentation.components.ItvToast.warning(
                                                         context,
-                                                        "포인트가 조금 부족해요 (${style.pricePoints} P 필요)",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                        com.example.itv.presentation.components.ItvFeedbackCopy.insufficientPoints(style.pricePoints)
+                                                    )
                                                 }
                                                 else -> Unit
                                             }
@@ -583,11 +588,10 @@ private fun AppCustomizationShopContent(
                                     when {
                                         usable -> {
                                             if (AppCustomizationStore.equipCalendarTheme(context, theme)) {
-                                                Toast.makeText(
+                                                com.example.itv.presentation.components.ItvToast.success(
                                                     context,
-                                                    "${theme.emoji} '${theme.title}' 테마를 적용했어요!",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
+                                                    com.example.itv.presentation.components.ItvFeedbackCopy.calendarThemeEquipped(theme.title)
+                                                )
                                             }
                                         }
                                         theme.accessPolicy == CustomizationAccessPolicy.PLUS_ONLY -> {
@@ -596,18 +600,16 @@ private fun AppCustomizationShopContent(
                                         else -> {
                                             when (AppCustomizationStore.purchaseCalendarTheme(context, theme)) {
                                                 is CustomizationPurchaseResult.Purchased -> {
-                                                    Toast.makeText(
+                                                    com.example.itv.presentation.components.ItvToast.success(
                                                         context,
-                                                        "🎉 '${theme.title}' 캘린더 테마를 해금하고 바로 적용했어요!",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                        com.example.itv.presentation.components.ItvFeedbackCopy.calendarThemePurchased(theme.title)
+                                                    )
                                                 }
                                                 CustomizationPurchaseResult.InsufficientPoints -> {
-                                                    Toast.makeText(
+                                                    com.example.itv.presentation.components.ItvToast.warning(
                                                         context,
-                                                        "포인트가 조금 부족해요 (${theme.pricePoints} P 필요)",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                        com.example.itv.presentation.components.ItvFeedbackCopy.insufficientPoints(theme.pricePoints)
+                                                    )
                                                 }
                                                 else -> Unit
                                             }
@@ -617,36 +619,41 @@ private fun AppCustomizationShopContent(
                             )
 
                             ShopTab.SEASONS.index -> SeasonsTabContent(
+                                previewSeason = previewSeason,
                                 effectiveSeason = effectiveSeason,
                                 ownedIds = customSnap.ownedItemIds,
                                 isPlusActive = isPlusActive,
                                 trialStatus = trialStatus,
                                 currentPoints = userReward.currentPoints,
+                                onSelectPreview = { previewSeason = it },
                                 onEquipSeason = { mode ->
                                     if (AppCustomizationStore.equipSeason(context, mode)) {
-                                        Toast.makeText(
+                                        com.example.itv.presentation.components.ItvToast.success(
                                             context,
-                                            "${mode.emoji} '${mode.label}' 계절 배경을 적용했어요!",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                            com.example.itv.presentation.components.ItvFeedbackCopy.seasonEquipped(mode)
+                                        )
                                     }
                                 },
                                 onPurchaseSeason = { mode ->
                                     when (val res = AppCustomizationStore.purchaseSeason(context, mode)) {
                                         is CustomizationPurchaseResult.Purchased -> {
-                                            val msg = if (res.unlockedAutoSeasonBonus) {
-                                                "🎉 4계절을 모두 모았어요! '자동 계절 전환'도 함께 열렸어요!"
-                                            } else {
-                                                "🎉 ${mode.emoji} '${mode.label}' 배경을 영구 해금하고 적용했어요!"
-                                            }
-                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            val msg = com.example.itv.presentation.components.ItvFeedbackCopy.seasonPurchased(
+                                                mode = mode,
+                                                unlockedAutoSeasonBonus = res.unlockedAutoSeasonBonus
+                                            )
+                                            com.example.itv.presentation.components.ItvToast.success(
+                                                context,
+                                                msg,
+                                                isLong = true
+                                            )
                                         }
                                         CustomizationPurchaseResult.InsufficientPoints -> {
-                                            Toast.makeText(
+                                            com.example.itv.presentation.components.ItvToast.warning(
                                                 context,
-                                                "포인트가 부족해요 (${AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS} P 필요)",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                                com.example.itv.presentation.components.ItvFeedbackCopy.insufficientPoints(
+                                                    AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS
+                                                )
+                                            )
                                         }
                                         else -> Unit
                                     }
@@ -662,25 +669,24 @@ private fun AppCustomizationShopContent(
                                 onBuyDogChew = {
                                     when (CalendarRewardStore.purchaseDogChew(context)) {
                                         CalendarRewardStore.DogChewPurchaseResult.PURCHASED -> {
-                                            Toast.makeText(
+                                            com.example.itv.presentation.components.ItvToast.success(
                                                 context,
-                                                "🦴 개껌 1개를 구매해 간식함에 넣어두었어요!",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                                com.example.itv.presentation.components.ItvFeedbackCopy.dogChewPurchased()
+                                            )
                                         }
                                         CalendarRewardStore.DogChewPurchaseResult.ALREADY_AT_MAX -> {
-                                            Toast.makeText(
+                                            com.example.itv.presentation.components.ItvToast.warning(
                                                 context,
-                                                "이미 현재 레벨 최대치만큼 개껌을 보관 중이에요!",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                                com.example.itv.presentation.components.ItvFeedbackCopy.dogChewAlreadyFull()
+                                            )
                                         }
                                         CalendarRewardStore.DogChewPurchaseResult.INSUFFICIENT_POINTS -> {
-                                            Toast.makeText(
+                                            com.example.itv.presentation.components.ItvToast.warning(
                                                 context,
-                                                "포인트가 부족해요 (${CalendarStreakPolicy.SHIELD_COST_POINTS} P 필요)",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                                com.example.itv.presentation.components.ItvFeedbackCopy.insufficientPoints(
+                                                    CalendarStreakPolicy.SHIELD_COST_POINTS
+                                                )
+                                            )
                                         }
                                     }
                                 },
@@ -710,8 +716,12 @@ private fun BubbleStylesTabContent(
 ) {
     val previewUsable = AppCustomizationPolicy.isBubbleStyleUsable(previewStyle, ownedIds, isPlusActive)
     val previewEquipped = previewStyle == effectiveStyle
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -816,7 +826,13 @@ private fun BubbleStylesTabContent(
             val isEquipped = style == effectiveStyle
             val isOwned = AppCustomizationPolicy.isBubbleStyleOwned(style, ownedIds)
             Surface(
-                onClick = { onSelectPreview(style) },
+                onClick = {
+                    onSelectPreview(style)
+                    scrollJob?.cancel()
+                    scrollJob = coroutineScope.launch {
+                        listState.animateScrollToItem(0)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else ItvCardSurface,
@@ -1298,8 +1314,12 @@ private fun CalendarThemesTabContent(
     val isDark = LocalDarkTheme.current
     val previewUsable = AppCustomizationPolicy.isCalendarThemeUsable(previewTheme, ownedIds, isPlusActive)
     val previewEquipped = previewTheme == effectiveTheme
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1488,7 +1508,13 @@ private fun CalendarThemesTabContent(
             val cColor = Color(if (isDark) theme.darkCardArgb else theme.lightCardArgb)
 
             Surface(
-                onClick = { onSelectPreview(theme) },
+                onClick = {
+                    onSelectPreview(theme)
+                    scrollJob?.cancel()
+                    scrollJob = coroutineScope.launch {
+                        listState.animateScrollToItem(0)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else ItvCardSurface,
@@ -1561,13 +1587,17 @@ private fun CalendarThemesTabContent(
     }
 }
 
+private const val SEASON_PREVIEW_DURATION_MS = 3_000
+
 @Composable
 private fun SeasonsTabContent(
+    previewSeason: SeasonThemeMode,
     effectiveSeason: SeasonThemeMode,
     ownedIds: Set<String>,
     isPlusActive: Boolean,
     trialStatus: SeasonTrialStatus,
     currentPoints: Long,
+    onSelectPreview: (SeasonThemeMode) -> Unit,
     onEquipSeason: (SeasonThemeMode) -> Unit,
     onPurchaseSeason: (SeasonThemeMode) -> Unit,
     onOpenPlusInfo: () -> Unit
@@ -1586,12 +1616,308 @@ private fun SeasonsTabContent(
         )
     }
 
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
+
+    // 미보유 계절을 처음 눌렀을 때만 3초 라이브 미리보기를 재생하고 종료 시 잠금 상태로 복귀
+    val previewedOnceMap = remember { mutableStateMapOf<SeasonThemeMode, Boolean>() }
+    var previewTriggerToken by remember { mutableIntStateOf(0) }
+    var activePreviewSeason by remember { mutableStateOf<SeasonThemeMode?>(null) }
+    var isThreeSecPreviewActive by remember { mutableStateOf(false) }
+    val previewCountdown = remember { Animatable(0f) }
+
+    val previewEquipped = previewSeason == effectiveSeason
+    val previewOwned = AppCustomizationPolicy.isSeasonPermanentlyOwned(previewSeason, ownedIds)
+    val previewUsable = AppCustomizationPolicy.isSeasonUsable(previewSeason, ownedIds, isPlusActive, trialStatus)
+    val previewTrialActive = !previewOwned && !isPlusActive && trialStatus.isActive && trialStatus.trialSeason == previewSeason
+    val previewAutoResolved = remember(previewSeason) { UserThemeStore.resolveActiveSeason(previewSeason) }
+    val hasPreviewStageMotion = previewAutoResolved != SeasonThemeMode.OFF
+
+    // 3초 미리보기 타이머 (Vsync 동기화 60fps 카운트다운 바)
+    LaunchedEffect(previewTriggerToken, activePreviewSeason) {
+        if (previewTriggerToken == 0 || activePreviewSeason == null) {
+            isThreeSecPreviewActive = false
+            previewCountdown.snapTo(0f)
+            return@LaunchedEffect
+        }
+        isThreeSecPreviewActive = true
+        previewCountdown.snapTo(1f)
+        previewCountdown.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(
+                durationMillis = SEASON_PREVIEW_DURATION_MS,
+                easing = LinearEasing
+            )
+        )
+        isThreeSecPreviewActive = false
+    }
+
+    val isPreviewRunningForCurrent = isThreeSecPreviewActive && activePreviewSeason == previewSeason
+    val showLiveVisuals = previewUsable || isPreviewRunningForCurrent
+    val shouldRunPreviewMotion = showLiveVisuals && hasPreviewStageMotion && isPreviewRunningForCurrent
+    val previewAnimController = remember { SeasonalAnimationController() }
+    SeasonalClockDriver(
+        controller = previewAnimController,
+        active = shouldRunPreviewMotion,
+        frameIntervalMs = 33L,
+        idleTimeoutMs = 0L
+    )
+
+    val previewSubtitle = when (previewSeason) {
+        SeasonThemeMode.OFF -> "깔끔한 기본 다이어리 배경 (항상 무료)"
+        SeasonThemeMode.SPRING -> "흩날리는 벚꽃잎과 따뜻한 봄 햇살"
+        SeasonThemeMode.SUMMER -> "청량한 여름빛 반짝임과 상쾌한 바람"
+        SeasonThemeMode.AUTUMN -> "노을빛 단풍잎이 살랑이는 가을 감성"
+        SeasonThemeMode.WINTER -> "포근한 눈송이와 겨울 크리스마스 무드"
+        SeasonThemeMode.AUTO -> when {
+            isPlusActive -> "현재 달에 맞춰 계절 배경이 자동으로 바뀌어요 (Plus)"
+            allFourOwned -> "4계절을 모두 모아 자동 전환이 열렸어요!"
+            else -> "4계절을 모두 해금하거나 ITV Plus 구독 시 열려요 ($ownedCount/4)"
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 상단 체험 / Plus 안내 배너
+        // 1. 상단 계절 배경 라이브 미리보기 무대 (말풍선·캘린더와 동일한 구조 + 3초 미리보기)
+        item(key = "season_preview_stage") {
+            ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                containerColor = ItvCardSurface,
+                borderColor = ItvInkBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 1.6.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${previewSeason.emoji} ${previewSeason.label}",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        SeasonStatusBadgeChip(
+                            mode = previewSeason,
+                            isEquipped = previewEquipped,
+                            isOwned = previewOwned,
+                            isPlusActive = isPlusActive,
+                            isTrialActive = previewTrialActive,
+                            trialRemainingDays = trialStatus.remainingDays
+                        )
+                    }
+
+                    // 계절 배경 + 간판 + 지붕 장식 1:1 미니 라이브 프리뷰
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(184.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.2.dp, ItvLine, RoundedCornerShape(16.dp))
+                    ) {
+                        val renderedSeason = if (showLiveVisuals) previewAutoResolved else SeasonThemeMode.OFF
+                        CompositionLocalProvider(LocalSeasonalAnimationController provides previewAnimController) {
+                            ItvSeasonalBackground(
+                                modifier = Modifier.fillMaxSize(),
+                                seasonMode = renderedSeason
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    ItvSeasonalTitleSignboard(
+                                        title = if (previewSeason == SeasonThemeMode.AUTO) {
+                                            "자동 · ${previewAutoResolved.label}"
+                                        } else {
+                                            "건강 사용 캘린더"
+                                        },
+                                        textSize = 13.5.sp,
+                                        minWidth = 148.dp,
+                                        seasonMode = renderedSeason
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(0.86f),
+                                        contentAlignment = Alignment.TopCenter
+                                    ) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 12.dp),
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = ItvCardSurface.copy(alpha = 0.94f),
+                                            border = BorderStroke(1.3.dp, ItvInkBorder)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                PuppyFaceMascot(modifier = Modifier.size(28.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "오늘도 건강하게 사용 중 🐾",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = if (renderedSeason == SeasonThemeMode.OFF) {
+                                                            "기본 다이어리 무드"
+                                                        } else {
+                                                            "${renderedSeason.emoji} ${renderedSeason.label} 테마 적용 화면"
+                                                        },
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        ItvSeasonalRoofTopAccent(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 6.dp),
+                                            seasonMode = renderedSeason
+                                        )
+                                    }
+                                }
+                            }
+                            if (showLiveVisuals && renderedSeason != SeasonThemeMode.OFF) {
+                                ItvSeasonalForegroundOverlay(
+                                    modifier = Modifier.fillMaxSize(),
+                                    seasonMode = renderedSeason
+                                )
+                            }
+                        }
+
+                        // 3초 미리보기 중 상단 뱃지 & 하단 60fps 카운트다운 게이지
+                        if (!previewUsable && isPreviewRunningForCurrent) {
+                            val previewBarFillColor = ItvGreen
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.62f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                            ) {
+                                Text(
+                                    text = "✨ 3초 미리보기",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .graphicsLayer()
+                                    .drawWithCache {
+                                        val trackColor = Color.Black.copy(alpha = 0.25f)
+                                        onDrawBehind {
+                                            drawRect(color = trackColor)
+                                            val frac = previewCountdown.value.coerceIn(0f, 1f)
+                                            if (frac > 0.002f) {
+                                                drawRect(
+                                                    color = previewBarFillColor,
+                                                    size = Size(size.width * frac, size.height)
+                                                )
+                                            }
+                                        }
+                                    }
+                            )
+                        } else if (!previewUsable) {
+                            // 3초 미리보기 종료 후 잠금 오버레이 (해금 버튼은 하단에서 바로 클릭 가능)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.56f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                ) {
+                                    Text(
+                                        text = "🔒 ${previewSeason.emoji} ${previewSeason.label}",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (previewedOnceMap[previewSeason] == true) {
+                                            "3초 미리보기가 끝났어요 · 영구 해금하면 홈 화면에 계속 적용돼요"
+                                        } else {
+                                            "아래 목록에서 계절을 누르면 3초간 미리볼 수 있어요"
+                                        },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White.copy(alpha = 0.90f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = previewSubtitle,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    val isAutoLocked = previewSeason == SeasonThemeMode.AUTO && !previewUsable
+                    ShopPrimaryActionButton(
+                        label = when {
+                            previewEquipped -> "현재 계절 배경으로 사용 중 ✓"
+                            previewUsable -> "이 계절 배경 적용하기"
+                            isAutoLocked -> "✦ ITV Plus 또는 4계절 해금으로 열기"
+                            else -> "🪙 ${AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS} P로 영구 해금하기"
+                        },
+                        enabled = !previewEquipped,
+                        isPlusCta = isAutoLocked,
+                        canAfford = previewUsable || isAutoLocked || currentPoints >= AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS,
+                        onClick = {
+                            when {
+                                previewUsable -> onEquipSeason(previewSeason)
+                                isAutoLocked -> onOpenPlusInfo()
+                                else -> onPurchaseSeason(previewSeason)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // 2. 체험 / Plus 안내 배너
         item(key = "season_status_banner") {
             val bannerBg = when {
                 isPlusActive -> if (isDark) PlusGoldBgDark else PlusGoldBgLight
@@ -1674,7 +2000,18 @@ private fun SeasonsTabContent(
             }
         }
 
+        item(key = "season_list_header") {
+            Text(
+                text = "계절 배경 선택 (선택 시 상단 3초 미리보기)",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+            )
+        }
+
         items(seasonItems, key = { it.name }) { mode ->
+            val isSelected = mode == previewSeason
             val isEquipped = effectiveSeason == mode
             val isOwned = AppCustomizationPolicy.isSeasonPermanentlyOwned(mode, ownedIds)
             val isUsable = AppCustomizationPolicy.isSeasonUsable(mode, ownedIds, isPlusActive, trialStatus)
@@ -1694,12 +2031,30 @@ private fun SeasonsTabContent(
             }
 
             Surface(
+                onClick = {
+                    onSelectPreview(mode)
+                    if (isUsable) {
+                        activePreviewSeason = mode
+                        previewTriggerToken++
+                    } else if (previewedOnceMap[mode] != true) {
+                        previewedOnceMap[mode] = true
+                        activePreviewSeason = mode
+                        previewTriggerToken++
+                    } else if (activePreviewSeason != mode || !isThreeSecPreviewActive) {
+                        activePreviewSeason = null
+                        isThreeSecPreviewActive = false
+                    }
+                    scrollJob?.cancel()
+                    scrollJob = coroutineScope.launch {
+                        listState.animateScrollToItem(0)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                color = if (isEquipped) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else ItvCardSurface,
+                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else ItvCardSurface,
                 border = BorderStroke(
-                    width = if (isEquipped) 2.dp else 1.2.dp,
-                    color = if (isEquipped) ItvGreen else ItvLine
+                    width = if (isSelected) 2.dp else 1.2.dp,
+                    color = if (isSelected) ItvGreen else ItvLine
                 )
             ) {
                 Row(
@@ -1724,112 +2079,88 @@ private fun SeasonsTabContent(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = mode.label,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (isTrialActiveForThis) {
-                                Text(
-                                    text = "체험 D-${trialStatus.remainingDays}",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = ItvGreen,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer)
-                                        .padding(horizontal = 6.dp, vertical = 1.dp)
-                                )
-                            } else if (!isOwned && isPlusActive && mode != SeasonThemeMode.OFF) {
-                                Text(
-                                    text = "✦ Plus",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = PlusGoldAccent
-                                )
-                            }
-                        }
+                        Text(
+                            text = mode.label,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                         Text(
                             text = subtitle,
                             fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    // 우측 액션 버튼
-                    when {
-                        isEquipped -> {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = ItvGreen
-                            ) {
-                                Text(
-                                    text = "적용 중",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                        isUsable -> {
-                            Surface(
-                                onClick = { onEquipSeason(mode) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = ItvMint,
-                                border = BorderStroke(1.2.dp, ItvGreen)
-                            ) {
-                                Text(
-                                    text = "적용",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ItvGreen,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                        mode == SeasonThemeMode.AUTO -> {
-                            Surface(
-                                onClick = onOpenPlusInfo,
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isDark) PlusGoldBgDark else PlusGoldBgLight,
-                                border = BorderStroke(1.2.dp, PlusGoldAccent)
-                            ) {
-                                Text(
-                                    text = "✦ Plus",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDark) Color(0xFFFFD878) else Color(0xFF8C5A08),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                        else -> {
-                            val canAfford = currentPoints >= AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS
-                            Surface(
-                                onClick = { onPurchaseSeason(mode) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (canAfford) ItvGreen else ItvInsetSurface,
-                                border = BorderStroke(1.2.dp, if (canAfford) ItvGreen else ItvLine)
-                            ) {
-                                Text(
-                                    text = "${AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS} P",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (canAfford) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
+                    SeasonStatusBadgeChip(
+                        mode = mode,
+                        isEquipped = isEquipped,
+                        isOwned = isOwned,
+                        isPlusActive = isPlusActive,
+                        isTrialActive = isTrialActiveForThis,
+                        trialRemainingDays = trialStatus.remainingDays
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SeasonStatusBadgeChip(
+    mode: SeasonThemeMode,
+    isEquipped: Boolean,
+    isOwned: Boolean,
+    isPlusActive: Boolean,
+    isTrialActive: Boolean,
+    trialRemainingDays: Int
+) {
+    val isDark = LocalDarkTheme.current
+    val (bg, border, textColor, label) = when {
+        isEquipped -> Quad(ItvGreen, ItvGreen, Color.White, "사용 중")
+        isTrialActive -> Quad(
+            MaterialTheme.colorScheme.primaryContainer,
+            ItvGreen,
+            ItvGreen,
+            "체험 D-$trialRemainingDays"
+        )
+        mode == SeasonThemeMode.OFF -> Quad(
+            ItvInsetSurface, ItvLine, MaterialTheme.colorScheme.onSurfaceVariant, "기본"
+        )
+        isOwned -> Quad(
+            MaterialTheme.colorScheme.primaryContainer, ItvGreen, ItvGreen, "보유 중"
+        )
+        isPlusActive -> Quad(
+            if (isDark) PlusGoldBgDark else PlusGoldBgLight,
+            PlusGoldAccent,
+            if (isDark) Color(0xFFFFD878) else Color(0xFF8C5A08),
+            "✦ Plus 이용"
+        )
+        mode == SeasonThemeMode.AUTO -> Quad(
+            if (isDark) PlusGoldBgDark else PlusGoldBgLight,
+            PlusGoldAccent,
+            if (isDark) Color(0xFFFFD878) else Color(0xFF8C5A08),
+            "✦ Plus"
+        )
+        else -> Quad(
+            ItvMint, ItvLine, ItvGreen, "${AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS} P"
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = textColor,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
     }
 }
 
@@ -2041,7 +2372,7 @@ private fun SuppliesAndCompanionsTabContent(
                         }
                     }
 
-                    // 향후 ITV Plus 신규 친구들 예고
+                    // 향후 신규 동반자 캐릭터 준비 중 안내 (종류 비공개)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2053,34 +2384,40 @@ private fun SuppliesAndCompanionsTabContent(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            listOf("🐱 나른한 고양이", "🦊 숲속 여우", "🐰 달빛 토끼").forEach { teaser ->
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(ItvCardSurface)
-                                        .border(1.dp, ItvLine, RoundedCornerShape(10.dp))
-                                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = teaser,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(text = "✨", fontSize = 15.sp)
+                                Text(
+                                    text = "새로운 동반자 캐릭터",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = ItvCardSurface,
+                                border = BorderStroke(1.dp, ItvLine)
+                            ) {
+                                Text(
+                                    text = "준비 중",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
                             }
                         }
                         Text(
                             text = if (isPlusActive) {
                                 "✦ ITV Plus 구독자님! 새로운 동반자 친구가 준비되는 대로 바로 만나보실 수 있어요."
                             } else {
-                                "앞으로 ITV Plus에서 새로운 동반자 캐릭터 친구들이 차근차근 찾아올 예정이에요!"
+                                "새로운 동반자 캐릭터는 현재 준비 중이에요. 추후 업데이트로 찾아올 예정이에요!"
                             },
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,

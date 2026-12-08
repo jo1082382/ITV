@@ -2,6 +2,7 @@ package com.example.itv.infrastructure.coaching
 
 import com.example.itv.domain.coaching.CharacterIntensity
 import com.example.itv.domain.coaching.CoachingTone
+import com.example.itv.domain.coaching.RestDurationOption
 import com.example.itv.domain.coaching.RestRecommendation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,12 +25,16 @@ internal data class PendingNotificationOffer(
     val isRetry: Boolean = false,
     val isPreIntervention: Boolean = false,
     val isBedtimeCare: Boolean = false,
+    val showLateWakeOption: Boolean = false,
     val bedtimePassedMinutes: Int? = null,
     val continuousMinutes: Double? = null,
     val jevProbabilityDiff: Double? = null,
     val remainingRestSeconds: Long? = null,
     val prepareSeconds: Long = 10L,
     val requiredRestSeconds: Long = 30L,
+    val defaultDurationOption: RestDurationOption = RestDurationOption.QUICK_30S,
+    val durationRecommendations: Map<RestDurationOption, RestRecommendation> = emptyMap(),
+    val useTestModeDurations: Boolean = false,
     val createdAtElapsedMs: Long = 0L,
 )
 

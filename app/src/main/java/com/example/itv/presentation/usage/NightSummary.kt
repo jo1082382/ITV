@@ -44,6 +44,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.itv.composition.queryNightReport
 import com.example.itv.domain.records.*
+import com.example.itv.infrastructure.sleep.BedtimeMemo
+import com.example.itv.infrastructure.sleep.BedtimeMemoStore
 import com.example.itv.infrastructure.storage.MonthlyUsageArchiveStore
 import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
@@ -56,8 +58,10 @@ import com.example.itv.presentation.components.ItvSeasonalTitleSignboard
 import com.example.itv.presentation.components.ItvTactileButton
 import com.example.itv.presentation.components.ItvTactileCard
 import com.example.itv.presentation.components.ItvTactileDialog
+import com.example.itv.presentation.components.ItvToast
 import com.example.itv.presentation.components.LocalDarkTheme
 import com.example.itv.presentation.components.PauseSeasonalMotionWhileActive
+import com.example.itv.presentation.components.PuppyFaceMascot
 import com.example.itv.presentation.components.SeasonalSurfaceAccent
 import com.example.itv.presentation.components.itvSeasonalSignboardSurface
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +98,8 @@ private object SleepTabMemoryCache {
     @Volatile var nightReport: NightReport? = null
     @Volatile var archivedRecords: List<ArchivedSleepRecord> = emptyList()
     @Volatile var confirmations: Map<String, SleepConfirmation> = emptyMap()
+    @Volatile var customBedtimeMinuteOfDay: Int? = null
+    @Volatile var bedtimeGoalMinuteOfDay: Int? = null
     @Volatile var loadedAtElapsedMs: Long = 0L
 
     fun isFresh(nowElapsed: Long = SystemClock.elapsedRealtime()): Boolean =
@@ -103,6 +109,13 @@ private object SleepTabMemoryCache {
         loadedAtElapsedMs = 0L
     }
 }
+
+private data class QuadrupleSleepLoad(
+    val archived: List<ArchivedSleepRecord>,
+    val confirmations: Map<String, SleepConfirmation>,
+    val customBedtimeMinute: Int?,
+    val bedtimeGoalMinute: Int?
+)
 
 internal fun invalidateSleepTabMemoryCache() {
     SleepTabMemoryCache.invalidate()
@@ -164,13 +177,22 @@ internal fun SleepEstimationTabContent(
     var nights by remember { mutableStateOf(SleepTabMemoryCache.nightReport) }
     var archivedRecords by remember { mutableStateOf(SleepTabMemoryCache.archivedRecords) }
     var confirmations by remember { mutableStateOf(SleepTabMemoryCache.confirmations) }
+    var customBedtimeMinuteOfDay by remember { mutableStateOf(SleepTabMemoryCache.customBedtimeMinuteOfDay) }
+    var bedtimeGoalMinuteOfDay by remember { mutableStateOf(SleepTabMemoryCache.bedtimeGoalMinuteOfDay) }
     var nightError by remember { mutableStateOf<String?>(null) }
     var summaryError by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var forceReloadTick by remember { mutableIntStateOf(0) }
+    var memoRevision by remember { mutableIntStateOf(0) }
     var showOverviewHelp by remember { mutableStateOf(false) }
     var showRhythmHelp by remember { mutableStateOf(false) }
     var showRecordsModal by rememberSaveable { mutableStateOf(false) }
+    var showBedtimeMemoDialog by rememberSaveable { mutableStateOf(false) }
+
+    val memoStore = remember(context) { BedtimeMemoStore.getInstance(context) }
+    val pendingBedtimeMemo: BedtimeMemo? = remember(isTabActive, revision, memoRevision) {
+        memoStore.getPendingMemo()
+    }
 
     val today = remember(revision) { LocalDate.now() }
     val currentMonth = remember(today) { YearMonth.from(today) }
@@ -250,12 +272,32 @@ internal fun SleepEstimationTabContent(
                         allArchived.keys
                     ).distinct()
                 val confs = confirmationService.readDates(dates)
-                parsedArchived to confs
+                val coachingSettings = runCatching {
+                    com.example.itv.infrastructure.coaching.UserCoachingSettingsStore(context).loadSettings()
+                }.getOrNull()
+                val loadedCustomMin = if (
+                    coachingSettings?.customBedtimeHour != null && coachingSettings.customBedtimeMinute != null
+                ) {
+                    coachingSettings.customBedtimeHour * 60 + coachingSettings.customBedtimeMinute
+                } else {
+                    null
+                }
+                val loadedGoalMin = runCatching {
+                    val db = com.example.itv.data.local.ItvDatabase.get(context)
+                    val goal = db.dao().goal("demo-guest", "BEDTIME")
+                    val detail = goal?.goalId?.let { db.dao().bedtimeGoal(it) }
+                    if (goal?.enabled == true && detail != null) detail.localMinuteOfDay else null
+                }.getOrNull()
+                QuadrupleSleepLoad(parsedArchived, confs, loadedCustomMin, loadedGoalMin)
             }
-            archivedRecords = loaded.first
-            confirmations = loaded.second
-            SleepTabMemoryCache.archivedRecords = loaded.first
-            SleepTabMemoryCache.confirmations = loaded.second
+            archivedRecords = loaded.archived
+            confirmations = loaded.confirmations
+            customBedtimeMinuteOfDay = loaded.customBedtimeMinute
+            bedtimeGoalMinuteOfDay = loaded.bedtimeGoalMinute
+            SleepTabMemoryCache.archivedRecords = loaded.archived
+            SleepTabMemoryCache.confirmations = loaded.confirmations
+            SleepTabMemoryCache.customBedtimeMinuteOfDay = loaded.customBedtimeMinute
+            SleepTabMemoryCache.bedtimeGoalMinuteOfDay = loaded.bedtimeGoalMinute
             summaryError = null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -297,12 +339,17 @@ internal fun SleepEstimationTabContent(
     val rankedMergedSleep = remember(mergedSleep, weeklySleepProfile, zone) {
         applyPlausibilityRanking(mergedSleep, weeklySleepProfile, zone)
     }
-    val adaptiveTarget = remember(weeklySleepProfile, nowZdt) {
-        SleepSummaryPolicy.getAdaptiveBedtimeTarget(
+    val baseBedtimeResolved = remember(
+        weeklySleepProfile, nowZdt, customBedtimeMinuteOfDay, bedtimeGoalMinuteOfDay
+    ) {
+        com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.resolveBaseBedtimeTarget(
             weeklyProfile = weeklySleepProfile,
-            now = nowZdt
+            now = nowZdt,
+            customBedtimeMinuteOfDay = customBedtimeMinuteOfDay,
+            bedtimeGoalMinuteOfDay = bedtimeGoalMinuteOfDay
         )
     }
+    val adaptiveTarget = baseBedtimeResolved.target
 
     // Recent unconfirmed nights where 2+ competing >=3h segments prevented confident auto-selection
     val pendingAmbiguousDays = remember(nights, confirmations, weeklySleepProfile, summaryToday, zone) {
@@ -382,26 +429,142 @@ internal fun SleepEstimationTabContent(
         )
     }
 
-    val tomorrowDowLabel = remember(adaptiveTarget.targetWakeDayOfWeek) {
-        SLEEP_DAYS_OF_WEEK.firstOrNull { it.first == adaptiveTarget.targetWakeDayOfWeek }?.second ?: ""
+    if (showBedtimeMemoDialog) {
+        BedtimeMemoEditorDialog(
+            initialText = pendingBedtimeMemo?.content.orEmpty(),
+            hasExistingMemo = pendingBedtimeMemo != null,
+            isDark = isDark,
+            titleGreen = titleGreen,
+            mutedText = mutedText,
+            onSave = { content ->
+                memoStore.saveMemo(content)
+                memoRevision++
+                showBedtimeMemoDialog = false
+                ItvToast.show(context, "내일 아침 브리핑 메모를 저장했어요 📝")
+            },
+            onClear = {
+                memoStore.dismissBriefing()
+                memoRevision++
+                showBedtimeMemoDialog = false
+                ItvToast.show(context, "자기 전 메모를 비웠어요")
+            },
+            onDismiss = { showBedtimeMemoDialog = false }
+        )
+    }
+
+    val overrideRevision by com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.revision.collectAsState()
+    val alarmRevision by com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.revision.collectAsState()
+    var showCustomWakeDialog by remember { mutableStateOf(false) }
+
+    val countdownNowZdt = remember(revision, overrideRevision, alarmRevision, nights?.now, zone) {
+        ZonedDateTime.now(zone)
+    }
+    val autoSyncAlarmEnabled = remember(overrideRevision) {
+        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.isAutoSyncAlarmEnabled(context)
+    }
+    val alarmSnapshot = remember(adaptiveTarget, countdownNowZdt, alarmRevision, overrideRevision) {
+        com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.readAlarmSnapshot(
+            context = context,
+            now = countdownNowZdt,
+            usualExpectedWakeHour = adaptiveTarget.expectedWakeHour,
+            usualExpectedWakeMinute = adaptiveTarget.expectedWakeMinute
+        )
+    }
+    val storedTonightOverride = remember(overrideRevision, countdownNowZdt) {
+        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.getActiveOverride(context, countdownNowZdt)
+    }
+    val effectiveTonightOverride = remember(storedTonightOverride, autoSyncAlarmEnabled, alarmSnapshot, countdownNowZdt, adaptiveTarget) {
+        if (storedTonightOverride != null) {
+            storedTonightOverride
+        } else if (autoSyncAlarmEnabled) {
+            com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.buildAutoAlarmOverride(
+                evaluation = alarmSnapshot.evaluation,
+                now = countdownNowZdt,
+                baselineExpectedWakeMinute = adaptiveTarget.expectedWakeHour * 60 + adaptiveTarget.expectedWakeMinute
+            )
+        } else null
+    }
+    val effectiveTargetResult = remember(adaptiveTarget, effectiveTonightOverride, countdownNowZdt) {
+        com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.applyOverrideToTarget(
+            base = adaptiveTarget,
+            override = effectiveTonightOverride,
+            now = countdownNowZdt
+        )
+    }
+    val displayTarget = effectiveTargetResult.target
+
+    val tomorrowDowLabel = remember(displayTarget.targetWakeDayOfWeek) {
+        SLEEP_DAYS_OF_WEEK.firstOrNull { it.first == displayTarget.targetWakeDayOfWeek }?.second ?: ""
+    }
+    val countdownState = remember(displayTarget, countdownNowZdt) {
+        SleepSummaryPolicy.evaluateBedtimeCountdown(
+            target = displayTarget,
+            now = countdownNowZdt
+        )
+    }
+    val weeklyRhythmSummary = remember(summaryToday, rankedMergedSleep, confirmations, zone) {
+        SleepSummaryPolicy.computeWeeklySleepRhythmSummary(
+            today = summaryToday,
+            segments = rankedMergedSleep.segments,
+            confirmations = confirmations,
+            zone = zone
+        )
+    }
+    val regularityAssessment = remember(weeklyRhythmSummary, overrideRevision) {
+        com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.assessRegularity(
+            recordedDays = weeklyRhythmSummary.recordedDays,
+            bedtimeSpreadMinutes = weeklyRhythmSummary.bedtimeSpreadMinutes,
+            debugForceIrregular = com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                .getDebugForceIrregular(context)
+        )
+    }
+
+    if (showCustomWakeDialog) {
+        TonightCustomWakeTimeDialog(
+            initialHour = displayTarget.expectedWakeHour,
+            initialMinute = displayTarget.expectedWakeMinute,
+            isDark = isDark,
+            titleGreen = titleGreen,
+            mutedText = mutedText,
+            onConfirm = { wakeH, wakeM ->
+                val nightDateIso = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy
+                    .resolveNightDate(countdownNowZdt).toString()
+                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                    context = context,
+                    override = com.example.itv.domain.sleep.TonightBedtimeOverride(
+                        nightDateIso = nightDateIso,
+                        kind = com.example.itv.domain.sleep.TonightOverrideKind.CUSTOM_WAKE_TIME,
+                        source = com.example.itv.domain.sleep.TonightOverrideSource.SLEEP_TAB,
+                        customWakeHour = wakeH,
+                        customWakeMinute = wakeM,
+                        baselineExpectedWakeMinute = adaptiveTarget.expectedWakeHour * 60 + adaptiveTarget.expectedWakeMinute,
+                        createdAtWallMs = System.currentTimeMillis()
+                    )
+                )
+                showCustomWakeDialog = false
+                ItvToast.show(context, "내일 기상 %02d:%02d 기준으로 오늘 밤만 조정했어요".format(wakeH, wakeM))
+            },
+            onDismiss = { showCustomWakeDialog = false }
+        )
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(start = 16.dp, end = 16.dp, top = 74.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // 1. Seasonal 3D Signboard Header aligned identically to Home tab's signboard + `?` row
+        // 1. Seasonal 3D Signboard Header (한 화면 구성을 위해 상단 여백 최소화)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
+                .height(50.dp)
         ) {
             ItvSeasonalTitleSignboard(
                 title = "취침",
-                textSize = 22.sp,
-                minWidth = 176.dp,
+                textSize = 21.sp,
+                minWidth = 164.dp,
                 modifier = Modifier.align(Alignment.Center)
             )
             ItvTactileButton(
@@ -449,8 +612,8 @@ internal fun SleepEstimationTabContent(
             shadowOffsetY = 4.dp
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -465,23 +628,83 @@ internal fun SleepEstimationTabContent(
                     Spacer(Modifier.weight(1f))
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (isDark) Color(0xFF23382C) else Color(0xFFE3F4E8),
-                        border = BorderStroke(1.dp, if (isDark) Color(0xFF3E644E) else Color(0xFF9ACFA9))
+                        color = if (effectiveTargetResult.isOverridden) {
+                            if (isDark) Color(0xFF332D1E) else Color(0xFFFFF4DC)
+                        } else {
+                            if (isDark) Color(0xFF23382C) else Color(0xFFE3F4E8)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (effectiveTargetResult.isOverridden) {
+                                if (isDark) Color(0xFF8C7142) else Color(0xFFE3B86A)
+                            } else {
+                                if (isDark) Color(0xFF3E644E) else Color(0xFF9ACFA9)
+                            }
+                        )
                     ) {
                         Text(
-                            text = "☀️ 예상 기상 %02d:%02d".format(
-                                adaptiveTarget.expectedWakeHour,
-                                adaptiveTarget.expectedWakeMinute
-                            ),
+                            text = if (effectiveTargetResult.isBedtimeCareSkipped) {
+                                "🌙 오늘 취침 케어 쉬기"
+                            } else {
+                                "☀️ 예상 기상 %02d:%02d".format(
+                                    displayTarget.expectedWakeHour,
+                                    displayTarget.expectedWakeMinute
+                                )
+                            },
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = titleGreen
+                            color = if (effectiveTargetResult.isOverridden) {
+                                if (isDark) Color(0xFFFFDE9E) else Color(0xFF8C5A08)
+                            } else {
+                                titleGreen
+                            }
                         )
                     }
                 }
 
-                // 2-column highlight metrics: 추정 취침 | 기상 기준 권장 취침
+                // 2-column highlight metrics: 추천/추정 취침 | 권장 취침
+                val isAlarmDriven = effectiveTargetResult.activeOverride?.source ==
+                    com.example.itv.domain.sleep.TonightOverrideSource.SYSTEM_ALARM &&
+                    !effectiveTargetResult.isBedtimeCareSkipped
+                val leftCardTitle = when {
+                    isAlarmDriven -> "⏰ 알람 추천 취침"
+                    effectiveTargetResult.isOverridden && !effectiveTargetResult.isBedtimeCareSkipped -> "🌙 오늘 조정 취침"
+                    baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.COLLECTED_SLEEP -> "🌙 평소 추정 취침"
+                    baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.CUSTOM_BEDTIME ||
+                        baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.BEDTIME_GOAL -> "🎯 목표 추천 취침"
+                    else -> "🌙 기본 추천 취침"
+                }
+                val leftCardSubtitle = when {
+                    isAlarmDriven -> "내일 %02d:%02d 알람 · 7.5시간 수면".format(
+                        displayTarget.expectedWakeHour,
+                        displayTarget.expectedWakeMinute
+                    )
+                    effectiveTargetResult.badgeText != null -> effectiveTargetResult.badgeText
+                    baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.COLLECTED_SLEEP ->
+                        if (tomorrowDowLabel.isNotEmpty()) "내일(${tomorrowDowLabel}) 기상 패턴" else "내일 기상 패턴"
+                    baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.CUSTOM_BEDTIME ->
+                        "직접 지정한 취침 시각"
+                    baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.BEDTIME_GOAL ->
+                        "설정한 취침 목표 기준"
+                    else -> "수면 기록 수집 전 기본값"
+                }
+                val rightCardTitle = when {
+                    isAlarmDriven -> "✨ 알람 권장 취침"
+                    !effectiveTargetResult.isOverridden &&
+                        (baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.CUSTOM_BEDTIME ||
+                            baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.BEDTIME_GOAL) ->
+                        "✨ 목표 권장 취침"
+                    else -> "✨ 기상 기준 권장 취침"
+                }
+                val rightCardSubtitle = when {
+                    isAlarmDriven -> "알람 - 8~7시간 수면 기준"
+                    !effectiveTargetResult.isOverridden &&
+                        baseBedtimeResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.BEDTIME_GOAL ->
+                        "설정한 취침 목표 기준"
+                    else -> "7~8시간 수면 기준"
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -497,14 +720,18 @@ internal fun SleepEstimationTabContent(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
-                                text = "🌙 추정 취침",
+                                text = leftCardTitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = titleGreen,
                                 maxLines = 1
                             )
                             Text(
-                                text = "%02d:%02d".format(adaptiveTarget.targetHour, adaptiveTarget.targetMinute),
+                                text = if (effectiveTargetResult.isBedtimeCareSkipped) {
+                                    "쉬는 날"
+                                } else {
+                                    "%02d:%02d".format(displayTarget.targetHour, displayTarget.targetMinute)
+                                },
                                 fontSize = 23.sp,
                                 lineHeight = 27.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -512,7 +739,7 @@ internal fun SleepEstimationTabContent(
                                 maxLines = 1
                             )
                             Text(
-                                text = if (tomorrowDowLabel.isNotEmpty()) "내일(${tomorrowDowLabel}) 기상 패턴" else "내일 기상 패턴",
+                                text = leftCardSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
                                 color = mutedText,
@@ -533,7 +760,7 @@ internal fun SleepEstimationTabContent(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
-                                text = "✨ 기상 기준 권장 취침",
+                                text = rightCardTitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = titleGreen,
@@ -541,7 +768,7 @@ internal fun SleepEstimationTabContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = adaptiveTarget.formatRecommendedRange(),
+                                text = displayTarget.formatRecommendedRange(),
                                 fontSize = 18.sp,
                                 lineHeight = 27.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -550,13 +777,271 @@ internal fun SleepEstimationTabContent(
                                 softWrap = false
                             )
                             Text(
-                                text = "7~8시간 수면 기준",
+                                text = rightCardSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
                                 color = mutedText,
                                 maxLines = 1
                             )
                         }
+                    }
+                }
+
+                // B안: 오늘 밤 1회성 일정 조정 스트립 (다음 날 자동 초기화)
+                val activeOverride = effectiveTargetResult.activeOverride
+                val nightDateIso = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy
+                    .resolveNightDate(countdownNowZdt).toString()
+                val baseWakeMin = adaptiveTarget.expectedWakeHour * 60 + adaptiveTarget.expectedWakeMinute
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "내일 일정이 다른가요? (오늘만 1회 변경)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = mutedText
+                        )
+                        if (storedTonightOverride != null) {
+                            Text(
+                                text = "평소대로 복원",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = accentGreen,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                            .clearActiveOverride(context, countdownNowZdt)
+                                        ItvToast.info(context, "평소 취침 패턴으로 복원했어요")
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        @Composable
+                        fun ScheduleChip(
+                            label: String,
+                            selected: Boolean,
+                            onClick: () -> Unit
+                        ) {
+                            Surface(
+                                onClick = onClick,
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) {
+                                    if (isDark) Color(0xFF284836) else Color(0xFFD8F0DF)
+                                } else {
+                                    ItvInsetSurface
+                                },
+                                border = BorderStroke(
+                                    width = if (selected) 1.3.dp else 1.dp,
+                                    color = if (selected) accentGreen else ItvLine
+                                )
+                            ) {
+                                Text(
+                                    text = label,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) titleGreen else mutedText,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        ScheduleChip(
+                            label = "평소대로",
+                            selected = activeOverride == null,
+                            onClick = {
+                                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                    .clearActiveOverride(context, countdownNowZdt)
+                                if (autoSyncAlarmEnabled) {
+                                    com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                        .setAutoSyncAlarmEnabled(context, false)
+                                }
+                                ItvToast.info(context, "오늘 밤은 평소 취침 기준으로 안내할게요")
+                            }
+                        )
+                        ScheduleChip(
+                            label = "+1시간",
+                            selected = activeOverride?.kind == com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES &&
+                                activeOverride.shiftMinutes == 60,
+                            onClick = {
+                                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                                    context = context,
+                                    override = com.example.itv.domain.sleep.TonightBedtimeOverride(
+                                        nightDateIso = nightDateIso,
+                                        kind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                                        source = com.example.itv.domain.sleep.TonightOverrideSource.SLEEP_TAB,
+                                        shiftMinutes = 60,
+                                        baselineExpectedWakeMinute = baseWakeMin,
+                                        createdAtWallMs = System.currentTimeMillis()
+                                    )
+                                )
+                                ItvToast.show(context, "오늘 밤만 취침 가이드를 +1시간 늦췄어요")
+                            }
+                        )
+                        ScheduleChip(
+                            label = "+2시간",
+                            selected = activeOverride?.kind == com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES &&
+                                activeOverride.shiftMinutes == 120,
+                            onClick = {
+                                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                                    context = context,
+                                    override = com.example.itv.domain.sleep.TonightBedtimeOverride(
+                                        nightDateIso = nightDateIso,
+                                        kind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                                        source = com.example.itv.domain.sleep.TonightOverrideSource.SLEEP_TAB,
+                                        shiftMinutes = 120,
+                                        baselineExpectedWakeMinute = baseWakeMin,
+                                        createdAtWallMs = System.currentTimeMillis()
+                                    )
+                                )
+                                ItvToast.show(context, "오늘 밤만 취침 가이드를 +2시간 늦췄어요")
+                            }
+                        )
+                        ScheduleChip(
+                            label = if (activeOverride?.kind == com.example.itv.domain.sleep.TonightOverrideKind.CUSTOM_WAKE_TIME &&
+                                activeOverride.source != com.example.itv.domain.sleep.TonightOverrideSource.SYSTEM_ALARM
+                            ) {
+                                "기상 %02d:%02d".format(activeOverride.customWakeHour ?: 8, activeOverride.customWakeMinute ?: 0)
+                            } else {
+                                "기상 시각 지정"
+                            },
+                            selected = activeOverride?.kind == com.example.itv.domain.sleep.TonightOverrideKind.CUSTOM_WAKE_TIME &&
+                                activeOverride.source != com.example.itv.domain.sleep.TonightOverrideSource.SYSTEM_ALARM,
+                            onClick = { showCustomWakeDialog = true }
+                        )
+                        ScheduleChip(
+                            label = "오늘 쉬기",
+                            selected = effectiveTargetResult.isBedtimeCareSkipped,
+                            onClick = {
+                                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                                    context = context,
+                                    override = com.example.itv.domain.sleep.TonightBedtimeOverride(
+                                        nightDateIso = nightDateIso,
+                                        kind = com.example.itv.domain.sleep.TonightOverrideKind.SKIP_TONIGHT,
+                                        source = com.example.itv.domain.sleep.TonightOverrideSource.SLEEP_TAB,
+                                        baselineExpectedWakeMinute = baseWakeMin,
+                                        createdAtWallMs = System.currentTimeMillis()
+                                    )
+                                )
+                                ItvToast.info(context, "오늘 밤 취침 개입만 쉬어갈게요 (일반 코칭 유지)")
+                            }
+                        )
+                    }
+                }
+
+                // C안: OS 기상 알람 감지 시 1탭 연동 제안 배너 (04:00~13:00 기상 알람 + 평소와 45분+ 차이)
+                val alarmEval = alarmSnapshot.evaluation
+                if (alarmEval.isValidWakeAlarm) {
+                    val isAppliedFromAlarm = activeOverride?.source == com.example.itv.domain.sleep.TonightOverrideSource.SYSTEM_ALARM &&
+                        activeOverride.customWakeHour == alarmEval.alarmHour &&
+                        activeOverride.customWakeMinute == alarmEval.alarmMinute
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDark) Color(0xFF1F2D3A) else Color(0xFFEAF3FC),
+                        border = BorderStroke(1.dp, if (isDark) Color(0xFF3E5E7A) else Color(0xFF9AC0E6)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = if (isAppliedFromAlarm) {
+                                        "⏰ 내일 ${alarmEval.formattedAlarmTime()} 알람 기준으로 자동 맞춤"
+                                    } else {
+                                        "⏰ ${alarmEval.suggestionText ?: "내일 ${alarmEval.formattedAlarmTime()} 기상 알람 감지"}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFFBFDFFF) else Color(0xFF1D4E89),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isAppliedFromAlarm) {
+                                        "알람 시각에서 7~8시간을 역산해 추천·권장 취침을 자동 계산했어요"
+                                    } else {
+                                        "감지된 알람 기준으로 오늘 밤 추천·권장 취침을 자동 계산할 수 있어요"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    if (isAppliedFromAlarm) {
+                                        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                            .clearActiveOverride(context, countdownNowZdt)
+                                        if (autoSyncAlarmEnabled) {
+                                            com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                                .setAutoSyncAlarmEnabled(context, false)
+                                        }
+                                        ItvToast.info(context, "알람 기준 연동을 끄고 평소·목표 기준으로 돌아왔어요")
+                                    } else if (alarmEval.alarmHour != null && alarmEval.alarmMinute != null) {
+                                        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                            .clearActiveOverride(context, countdownNowZdt, refreshObservers = false)
+                                        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                            .setAutoSyncAlarmEnabled(context, true)
+                                        ItvToast.show(context, "내일 ${alarmEval.formattedAlarmTime()} 알람 기준으로 맞췄어요 ⏰")
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isAppliedFromAlarm) ItvInsetSurface else ItvGreen
+                            ) {
+                                Text(
+                                    text = if (isAppliedFromAlarm) "해제" else "알람 기준",
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isAppliedFromAlarm) mutedText else Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // D안: 불규칙 수면 패턴일 때 환경·자세 중심 적응형 케어 안내 뱃지
+                if (regularityAssessment.isIrregularPattern && !effectiveTargetResult.isOverridden) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDark) Color(0xFF282638) else Color(0xFFF2EEFC),
+                        border = BorderStroke(1.dp, if (isDark) Color(0xFF4F4970) else Color(0xFFCBBDF0)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "🌙 불규칙 수면 패턴(±${regularityAssessment.bedtimeSpreadMinutes}분) 감지 · 시각보다 어두운 방·누운 자세 중심으로 부드럽게 케어해요",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            color = if (isDark) Color(0xFFD7CCF7) else Color(0xFF4D3B82),
+                            lineHeight = 14.sp
+                        )
                     }
                 }
 
@@ -590,7 +1075,7 @@ internal fun SleepEstimationTabContent(
                             )
                         }
                         Text(
-                            text = adaptiveTarget.sourceDescription,
+                            text = displayTarget.sourceDescription,
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.5.sp,
                             color = mutedText,
@@ -615,8 +1100,8 @@ internal fun SleepEstimationTabContent(
             shadowOffsetY = 3.5.dp
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -797,7 +1282,20 @@ internal fun SleepEstimationTabContent(
             }
         }
 
-        // 5. On-Demand Sleep Records Entry Card (opens full monthly chart & 24h clock modal)
+        // 5. Main Card (C): 오늘 밤 취침 카운트다운 & 최근 7일 수면 리듬 미니 체크 + 선택적(B) 자기 전 메모
+        BedtimeCountdownAndRhythmCard(
+            countdown = countdownState,
+            rhythmSummary = weeklyRhythmSummary,
+            pendingMemo = pendingBedtimeMemo,
+            isDark = isDark,
+            cardContentColor = cardContentColor,
+            titleGreen = titleGreen,
+            accentGreen = accentGreen,
+            mutedText = mutedText,
+            onClickMemo = { showBedtimeMemoDialog = true }
+        )
+
+        // 6. On-Demand Sleep Records Entry Card (opens full monthly chart & 24h clock modal)
         val (monthAvgRounded, monthRecordedCount) = currentMonthSummary
         ItvTactileButton(
             modifier = Modifier.fillMaxWidth(),
@@ -817,13 +1315,13 @@ internal fun SleepEstimationTabContent(
                         accent = SeasonalSurfaceAccent.WIDE_BAR,
                         cornerRadius = 20.dp
                     )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "📊 수면 기록 보기",
@@ -855,6 +1353,401 @@ internal fun SleepEstimationTabContent(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = titleGreen
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BedtimeCountdownAndRhythmCard(
+    countdown: SleepSummaryPolicy.BedtimeCountdownState,
+    rhythmSummary: SleepSummaryPolicy.WeeklySleepRhythmSummary,
+    pendingMemo: BedtimeMemo?,
+    isDark: Boolean,
+    cardContentColor: Color,
+    titleGreen: Color,
+    accentGreen: Color,
+    mutedText: Color,
+    onClickMemo: () -> Unit
+) {
+    val phaseAccent = when (countdown.phase) {
+        SleepSummaryPolicy.BedtimeCountdownPhase.DAYTIME -> accentGreen
+        SleepSummaryPolicy.BedtimeCountdownPhase.PRE_BEDTIME ->
+            if (isDark) Color(0xFFF2B64E) else Color(0xFFC97A10)
+        SleepSummaryPolicy.BedtimeCountdownPhase.IN_WINDOW ->
+            if (isDark) Color(0xFF6FE09B) else Color(0xFF1F7A4D)
+        SleepSummaryPolicy.BedtimeCountdownPhase.PAST_DEADLINE ->
+            if (isDark) Color(0xFFF07C6E) else Color(0xFFC94A3D)
+    }
+    val phaseIcon = when (countdown.phase) {
+        SleepSummaryPolicy.BedtimeCountdownPhase.DAYTIME -> "⏳"
+        SleepSummaryPolicy.BedtimeCountdownPhase.PRE_BEDTIME -> "🌇"
+        SleepSummaryPolicy.BedtimeCountdownPhase.IN_WINDOW -> "🌙"
+        SleepSummaryPolicy.BedtimeCountdownPhase.PAST_DEADLINE -> "⏰"
+    }
+    val trackColor = if (isDark) Color(0xFF1B2720) else Color(0xFFE7E0D3)
+
+    ItvTactileCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        containerColor = ItvCardSurface,
+        contentColor = cardContentColor,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 1.8.dp,
+        shadowOffsetX = 2.dp,
+        shadowOffsetY = 3.5.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            // 상단: 카운트다운 헤드라인 + 우측 선택적 자기 전 메모 칩
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "$phaseIcon ${countdown.headline}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = phaseAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = countdown.subLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
+                        color = mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // 선택적 B 기능 진입 칩 (기본은 방해 없이 작게, 저장 시 완료 표시)
+                val hasMemo = pendingMemo != null
+                Surface(
+                    onClick = onClickMemo,
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (hasMemo) {
+                        if (isDark) Color(0xFF23382C) else Color(0xFFE3F4E8)
+                    } else {
+                        ItvInsetSurface
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (hasMemo) accentGreen else ItvLine
+                    )
+                ) {
+                    Text(
+                        text = if (hasMemo) "📝 메모 저장됨 ✓" else "📝 자기 전 메모",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (hasMemo) titleGreen else mutedText,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // 권장 취침까지 진행 게이지 바
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(trackColor)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(countdown.progress.coerceIn(0.04f, 1f))
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(phaseAccent)
+                )
+            }
+
+            // 강아지 한 줄 취침 코멘트
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                PuppyFaceMascot(modifier = Modifier.size(20.dp))
+                Text(
+                    text = countdown.coachMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    color = cardContentColor.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 최근 7일 수면 리듬 미니 체크 (꿀잠 일수 + 취침 규칙성)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = ItvInsetSurface,
+                    border = BorderStroke(1.dp, ItvLine)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "💤 최근 7일 꿀잠",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = mutedText,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (rhythmSummary.recordedDays > 0) {
+                                "${rhythmSummary.healthySleepDays} / ${rhythmSummary.recordedDays}일"
+                            } else {
+                                "기록 대기"
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = titleGreen,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "7시간 이상 수면 기준",
+                            fontSize = 9.5.sp,
+                            color = mutedText.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = ItvInsetSurface,
+                    border = BorderStroke(1.dp, ItvLine)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "🎯 취침 규칙성",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = mutedText,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = rhythmSummary.stabilityLabel,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = titleGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "최근 7일 취침 편차",
+                            fontSize = 9.5.sp,
+                            color = mutedText.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // 선택적 B: 사용자가 메모를 저장해 둔 경우에만 하단에 깔끔한 1줄 미리보기 표시
+            if (pendingMemo != null) {
+                Surface(
+                    onClick = onClickMemo,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (isDark) Color(0xFF1F3026) else Color(0xFFEDF7F0),
+                    border = BorderStroke(1.dp, if (isDark) Color(0xFF3E644E) else Color(0xFFAAD3B6))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "📝",
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = pendingMemo.content,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = titleGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "수정 ›",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentGreen
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BedtimeMemoEditorDialog(
+    initialText: String,
+    hasExistingMemo: Boolean,
+    isDark: Boolean,
+    titleGreen: Color,
+    mutedText: Color,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var memoText by remember(initialText) { mutableStateOf(initialText) }
+    val trimmed = memoText.trim()
+    val quickTemplates = remember {
+        listOf(
+            "내일 아침 우산 챙기기",
+            "아침에 물 한 잔 마시기",
+            "내일 알람 시간 한 번 더 확인"
+        )
+    }
+
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = "자기 전 한 줄 메모",
+        icon = "📝",
+        subtitle = "떠오른 생각을 적어두면 내일 아침 기상 후 브리핑으로 알려드려요",
+        confirmLabel = null,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hasExistingMemo) {
+                    ItvTactileButton(
+                        onClick = onClear,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = ItvInsetSurface,
+                        borderColor = ItvInkBorder,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.5.dp,
+                        shadowOffsetX = 1.dp,
+                        shadowOffsetY = 2.5.dp
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "메모 비우기",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                ItvTactileButton(
+                    onClick = { if (trimmed.isNotEmpty()) onSave(trimmed) },
+                    enabled = trimmed.isNotEmpty(),
+                    modifier = Modifier.weight(1.3f),
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = if (trimmed.isNotEmpty()) ItvGreen else ItvInsetSurface,
+                    borderColor = ItvInkBorder,
+                    shadowColor = ItvInkShadow,
+                    borderWidth = 1.6.dp,
+                    shadowOffsetX = 1.5.dp,
+                    shadowOffsetY = 2.5.dp
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (hasExistingMemo) "메모 수정 저장" else "내일 아침에 알려줘",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (trimmed.isNotEmpty()) Color.White else mutedText
+                        )
+                    }
+                }
+            }
+        }
+    ) {
+        OutlinedTextField(
+            value = memoText,
+            onValueChange = { if (it.length <= 120) memoText = it },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            maxLines = 4,
+            shape = RoundedCornerShape(14.dp),
+            placeholder = {
+                Text(
+                    text = "예: 내일 9시 자료 챙기기 · 이제 편히 자자!",
+                    fontSize = 12.5.sp,
+                    color = mutedText.copy(alpha = 0.75f)
+                )
+            },
+            supportingText = {
+                Text(
+                    text = "${memoText.length} / 120자",
+                    fontSize = 10.5.sp,
+                    color = mutedText
+                )
+            }
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "빠른 추천 문구",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = mutedText
+            )
+            quickTemplates.forEach { sample ->
+                Surface(
+                    onClick = { memoText = sample },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isDark) Color(0xFF213127) else Color(0xFFF3EFE6),
+                    border = BorderStroke(1.dp, ItvLine)
+                ) {
+                    Text(
+                        text = "• $sample",
+                        fontSize = 11.5.sp,
+                        color = titleGreen,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                     )
                 }
             }
@@ -1396,42 +2289,25 @@ private fun SleepAverageBedtimeSection(
 
             if (showBedtimeEstimateHelp) {
                 PauseSeasonalMotionWhileActive()
-                AlertDialog(
-                    onDismissRequest = { showBedtimeEstimateHelp = false },
-                    containerColor = ItvCardSurface,
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                "?",
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332)
-                            )
-                            Text("평소 취침 시각 안내", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SleepHelpItemBox(
-                                title = "평균 계산 기준",
-                                body = "직접 확인한 기록과 자동 감지·보관 기록을 합쳐 계산해요.",
-                                isDark = isDark
-                            )
-                            SleepHelpItemBox(
-                                title = "활용 방식",
-                                body = "야간 취침 개입과 캘린더 점수 기준으로 사용해요.",
-                                isDark = isDark
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showBedtimeEstimateHelp = false }) {
-                            Text("확인", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                )
+                com.example.itv.presentation.components.ItvTactileConfirmDialog(
+                    onDismiss = { showBedtimeEstimateHelp = false },
+                    title = "평소 취침 시각 안내",
+                    icon = "?",
+                    confirmLabel = "확인했어요",
+                    dismissLabel = null,
+                    onConfirm = { showBedtimeEstimateHelp = false }
+                ) {
+                    SleepHelpItemBox(
+                        title = "평균 계산 기준",
+                        body = "직접 확인한 기록과 자동 감지·보관 기록을 합쳐 계산해요.",
+                        isDark = isDark
+                    )
+                    SleepHelpItemBox(
+                        title = "활용 방식",
+                        body = "야간 취침 개입과 캘린더 점수 기준으로 사용해요.",
+                        isDark = isDark
+                    )
+                }
             }
 }
 
@@ -2057,6 +2933,151 @@ internal fun SleepClock(
                 ),
                 textAlign = TextAlign.Center
             )
+        }
+    }
+}
+
+@Composable
+private fun TonightCustomWakeTimeDialog(
+    initialHour: Int,
+    initialMinute: Int,
+    isDark: Boolean,
+    titleGreen: Color,
+    mutedText: Color,
+    onConfirm: (hour: Int, minute: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedHour by remember { mutableIntStateOf(initialHour.coerceIn(4, 13)) }
+    var selectedMinute by remember { mutableIntStateOf((initialMinute / 10) * 10) }
+
+    val previewRange = remember(selectedHour, selectedMinute) {
+        SleepSummaryPolicy.computeRecommendedBedtimeRange(selectedHour, selectedMinute)
+    }
+
+    ItvTactileDialog(
+        title = "☀️ 내일 기상 시각 1회 지정",
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "내일만 평소와 다르게 일어나는 날이라면 기상 시각을 알려주세요. 오늘 밤 권장 취침 구간만 자동으로 맞춰지고 내일 초기화돼요.",
+                style = MaterialTheme.typography.bodySmall,
+                color = mutedText,
+                lineHeight = 18.sp
+            )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ItvInsetSurface,
+                border = BorderStroke(1.dp, ItvLine),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("시", style = MaterialTheme.typography.labelSmall, color = mutedText)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { selectedHour = if (selectedHour <= 4) 13 else selectedHour - 1 },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 34.dp)
+                                ) { Text("−") }
+                                Text(
+                                    text = "%02d".format(selectedHour),
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = titleGreen
+                                )
+                                OutlinedButton(
+                                    onClick = { selectedHour = if (selectedHour >= 13) 4 else selectedHour + 1 },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 34.dp)
+                                ) { Text("+") }
+                            }
+                        }
+
+                        Text(
+                            text = ":",
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = mutedText,
+                            modifier = Modifier.padding(top = 14.dp)
+                        )
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("분", style = MaterialTheme.typography.labelSmall, color = mutedText)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { selectedMinute = (selectedMinute + 50) % 60 },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 34.dp)
+                                ) { Text("−") }
+                                Text(
+                                    text = "%02d".format(selectedMinute),
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = titleGreen
+                                )
+                                OutlinedButton(
+                                    onClick = { selectedMinute = (selectedMinute + 10) % 60 },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 34.dp)
+                                ) { Text("+") }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "추천 취침 구간: %02d:%02d ~ %02d:%02d (7~8시간 수면)".format(
+                            previewRange.startHour,
+                            previewRange.startMinute,
+                            previewRange.endHour,
+                            previewRange.endMinute
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) Color(0xFF9EE6B6) else ItvGreen
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ItvTactileButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                    containerColor = ItvInsetSurface,
+                    contentColor = mutedText
+                ) {
+                    Text("취소", fontWeight = FontWeight.Bold)
+                }
+                ItvTactileButton(
+                    onClick = { onConfirm(selectedHour, selectedMinute) },
+                    modifier = Modifier.weight(1f),
+                    containerColor = ItvGreen,
+                    contentColor = Color.White
+                ) {
+                    Text("오늘만 적용", fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }

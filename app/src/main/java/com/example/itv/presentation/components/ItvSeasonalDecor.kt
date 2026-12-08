@@ -1,5 +1,6 @@
 package com.example.itv.presentation.components
 
+import android.util.LruCache
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.defaultMinSize
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,20 +19,29 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,7 +50,42 @@ import com.example.itv.infrastructure.theme.SeasonThemeMode
 import com.example.itv.infrastructure.theme.UserThemeStore
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/**
+ * Shared LRU cache of pre-rasterized static seasonal decorations (signboard surfaces, title plaques,
+ * calendar banners, rooftop accents) so dashed borders and curved Bezier snow/blossom/wave paths
+ * never generate per-frame Skia SW Path Masks on RenderThread.
+ */
+private object SeasonalDecorBitmapCache {
+    private val cache = LruCache<String, ImageBitmap>(48)
+    private val drawScope = CanvasDrawScope()
+
+    fun getOrCreate(
+        key: String,
+        widthPx: Int,
+        heightPx: Int,
+        density: Density,
+        layoutDirection: LayoutDirection,
+        render: DrawScope.() -> Unit
+    ): ImageBitmap? {
+        if (widthPx !in 1..1600 || heightPx !in 1..800) return null
+        cache.get(key)?.let { return it }
+        return runCatching {
+            val bitmap = ImageBitmap(widthPx, heightPx, ImageBitmapConfig.Argb8888)
+            drawScope.draw(
+                density = density,
+                layoutDirection = layoutDirection,
+                canvas = Canvas(bitmap),
+                size = Size(widthPx.toFloat(), heightPx.toFloat()),
+                block = render
+            )
+            cache.put(key, bitmap)
+            bitmap
+        }.getOrNull()
+    }
+}
 
 // Flat primitive arrays for foreground drifting specks (zero Triple/List boxing!)
 private val FG_X_FRACTIONS = floatArrayOf(0.06f, 0.93f, 0.11f, 0.89f, 0.24f, 0.76f)
@@ -149,7 +193,7 @@ fun ItvSeasonalRoofTopAccent(
                 val sunColor = if (isDark) Color(0xFFFFD85E) else Color(0xFFF6B73C)
                 val cloudColor = if (isDark) Color(0xFFD6E8F2) else Color.White
 
-                onDrawBehind {
+                val renderRoofTop: DrawScope.() -> Unit = {
                     when (activeSeason) {
                         SeasonThemeMode.WINTER -> {
                             snowPath?.let {
@@ -206,6 +250,26 @@ fun ItvSeasonalRoofTopAccent(
                             drawAutumnLeafMotif(Offset(w * 0.85f, h - 8f * dp1), 8f * dp1, 24f, Color(0xFFC44536), inkColor)
                         }
                         SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> Unit
+                    }
+                }
+
+                val bw = w.roundToInt()
+                val bh = h.roundToInt()
+                val baked = SeasonalDecorBitmapCache.getOrCreate(
+                    key = "roof|${activeSeason.name}|$isDark|${inkColor.toArgb()}|${bw}x${bh}",
+                    widthPx = bw,
+                    heightPx = bh,
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    render = renderRoofTop
+                )
+                val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+
+                onDrawBehind {
+                    if (baked != null) {
+                        drawImage(image = baked, dstSize = dstSize)
+                    } else {
+                        renderRoofTop()
                     }
                 }
             }
@@ -301,7 +365,7 @@ fun ItvSeasonalCalendarBanner(
                 val rayColor = (if (isDark) Color(0xFFFFE07D) else Color(0xFFF6B73C))
                     .copy(alpha = if (isDark) 0.13f else 0.19f)
 
-                onDrawBehind {
+                val renderBanner: DrawScope.() -> Unit = {
                     drawRect(brush = skyBrush)
 
                     when (activeSeason) {
@@ -354,6 +418,26 @@ fun ItvSeasonalCalendarBanner(
                         SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> Unit
                     }
                 }
+
+                val bw = w.roundToInt()
+                val bh = h.roundToInt()
+                val baked = SeasonalDecorBitmapCache.getOrCreate(
+                    key = "banner|${activeSeason.name}|$isDark|${inkColor.toArgb()}|${cardBg.toArgb()}|${bw}x${bh}",
+                    widthPx = bw,
+                    heightPx = bh,
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    render = renderBanner
+                )
+                val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+
+                onDrawBehind {
+                    if (baked != null) {
+                        drawImage(image = baked, dstSize = dstSize)
+                    } else {
+                        renderBanner()
+                    }
+                }
             }
             .padding(
                 start = 14.dp,
@@ -367,7 +451,7 @@ fun ItvSeasonalCalendarBanner(
 
 /**
  * Piece 3: Touch-passthrough subtle foreground seasonal layer.
- * All brushes, strokes, and particle arrays are cached via drawWithCache for zero per-frame allocations.
+ * Draws via cached native android.graphics.Paint on nativeCanvas for near-zero UI thread draw cost.
  */
 @Composable
 fun ItvSeasonalForegroundOverlay(
@@ -380,7 +464,7 @@ fun ItvSeasonalForegroundOverlay(
     val isDark = LocalDarkTheme.current
     val timeMsState = rememberThrottledSeasonalTimeMs(frameIntervalMs = 16L)
 
-    // Dedicated hardware RenderNode isolates 60fps (0fps during modal overlays) foreground specks from content below
+    // Dedicated hardware RenderNode isolates foreground specks from content below
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -391,79 +475,102 @@ fun ItvSeasonalForegroundOverlay(
                 val dp1 = 1.dp.toPx()
                 val twoPi = (2.0 * PI).toFloat()
 
-                val snowCol = (if (isDark) Color(0xFFEAF6FF) else Color(0xFFFFFFFF)).copy(alpha = 0.62f)
-                val pinkCol = (if (isDark) Color(0xFFE8A4BA) else Color(0xFFF39CB7)).copy(alpha = 0.48f)
-                val leafCols = arrayOf(
-                    Color(0xFFD96432).copy(alpha = 0.44f),
-                    Color(0xFFE6A835).copy(alpha = 0.44f),
-                    Color(0xFFC44536).copy(alpha = 0.44f)
+                val snowArgb = (if (isDark) Color(0xFFEAF6FF) else Color(0xFFFFFFFF)).copy(alpha = 0.62f).toArgb()
+                val pinkArgb = (if (isDark) Color(0xFFE8A4BA) else Color(0xFFF39CB7)).copy(alpha = 0.48f).toArgb()
+                val leafArgbs = intArrayOf(
+                    Color(0xFFD96432).copy(alpha = 0.44f).toArgb(),
+                    Color(0xFFE6A835).copy(alpha = 0.44f).toArgb(),
+                    Color(0xFFC44536).copy(alpha = 0.44f).toArgb()
                 )
                 val sunGlow = if (isDark) Color(0xFFFFDF73) else Color(0xFFF6B73C)
-                val sunCenter = Offset(w * 0.96f, 24f * dp1)
+                val sunRgb = sunGlow.toArgb()
+                val sunCenterX = w * 0.96f
+                val sunCenterY = 24f * dp1
                 val sunRadius = w * 0.48f
-                val sunBrush = if (activeSeason == SeasonThemeMode.SUMMER && sunRadius > 1f) {
-                    Brush.radialGradient(
-                        colors = listOf(sunGlow.copy(alpha = if (isDark) 0.20f else 0.24f), Color.Transparent),
-                        center = sunCenter,
-                        radius = sunRadius
-                    )
+                val sunGlowPaint = if (activeSeason == SeasonThemeMode.SUMMER && sunRadius > 1f) {
+                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.FILL
+                        shader = android.graphics.RadialGradient(
+                            sunCenterX,
+                            sunCenterY,
+                            sunRadius,
+                            sunGlow.copy(alpha = if (isDark) 0.20f else 0.24f).toArgb(),
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
+                    }
                 } else null
-                val sparkleW = 1.3f * dp1
+
+                val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    style = android.graphics.Paint.Style.FILL
+                }
+                val sparklePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = 1.3f * dp1
+                    strokeCap = android.graphics.Paint.Cap.ROUND
+                }
+
+                val fgBaseX = FloatArray(FG_X_FRACTIONS.size) { w * FG_X_FRACTIONS[it] }
+                val hSpan = h + 24f * dp1
+                val hOffset = 12f * dp1
 
                 onDrawBehind {
                     val elapsed = timeMsState.value
                     val drift = (elapsed % 19_000L) / 19_000f
                     val pulse = pingPongFraction(elapsed, 3_600L)
+                    val nc = drawContext.canvas.nativeCanvas
 
                     when (activeSeason) {
                         SeasonThemeMode.WINTER -> {
+                            fillPaint.color = snowArgb
                             for (i in FG_X_FRACTIONS.indices) {
                                 val prog = (FG_Y_OFFSETS[i] + drift * FG_SPEEDS[i]) % 1f
-                                val px = w * FG_X_FRACTIONS[i] + sin(prog * twoPi + i) * 10f * dp1
-                                val py = prog * (h + 24f * dp1) - 12f * dp1
+                                val px = fgBaseX[i] + sin(prog * twoPi + i) * 10f * dp1
+                                val py = prog * hSpan - hOffset
                                 val r = (2.6f + (i % 3) * 0.9f) * dp1
-                                drawCircle(snowCol, r, Offset(px, py))
+                                nc.drawCircle(px, py, r, fillPaint)
                             }
                         }
                         SeasonThemeMode.SPRING -> {
+                            fillPaint.color = pinkArgb
                             for (i in FG_X_FRACTIONS.indices) {
                                 val prog = (FG_Y_OFFSETS[i] + drift * FG_SPEEDS[i]) % 1f
-                                val px = w * FG_X_FRACTIONS[i] + sin(prog * twoPi + i * 1.3f) * 13f * dp1
-                                val py = prog * (h + 24f * dp1) - 12f * dp1
+                                val px = fgBaseX[i] + sin(prog * twoPi + i * 1.3f) * 13f * dp1
+                                val py = prog * hSpan - hOffset
                                 val r = (3.4f + (i % 2) * 1.1f) * dp1
-                                rotate(drift * 360f + i * 50f, pivot = Offset(px, py)) {
-                                    drawOval(pinkCol, Offset(px - r, py - r * 0.55f), Size(r * 2f, r * 1.1f))
-                                }
+                                nc.save()
+                                nc.rotate(drift * 360f + i * 50f, px, py)
+                                nc.drawOval(px - r, py - r * 0.55f, px + r, py + r * 0.55f, fillPaint)
+                                nc.restore()
                             }
                         }
                         SeasonThemeMode.SUMMER -> {
-                            if (sunBrush != null) {
-                                drawCircle(
-                                    brush = sunBrush,
-                                    radius = sunRadius,
-                                    center = sunCenter,
-                                    alpha = 0.72f + pulse * 0.28f
-                                )
+                            if (sunGlowPaint != null) {
+                                sunGlowPaint.alpha = ((0.72f + pulse * 0.28f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                                nc.drawCircle(sunCenterX, sunCenterY, sunRadius, sunGlowPaint)
                             }
                             for (i in 0 until 6) {
-                                val px = w * FG_X_FRACTIONS[i]
+                                val px = fgBaseX[i]
                                 val py = h * (0.06f + FG_Y_OFFSETS[i] * 0.80f)
                                 val p = if (i % 2 == 0) pulse else 1f - pulse
                                 val arm = (2.8f + p * 2.8f) * dp1
-                                val col = sunGlow.copy(alpha = 0.18f + p * 0.34f)
-                                drawLine(col, Offset(px - arm, py), Offset(px + arm, py), sparkleW, StrokeCap.Round)
-                                drawLine(col, Offset(px, py - arm), Offset(px, py + arm), sparkleW, StrokeCap.Round)
+                                val a = ((0.18f + p * 0.34f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                                sparklePaint.color = (sunRgb and 0x00FFFFFF) or (a shl 24)
+                                nc.drawLine(px - arm, py, px + arm, py, sparklePaint)
+                                nc.drawLine(px, py - arm, px, py + arm, sparklePaint)
                             }
                         }
                         SeasonThemeMode.AUTUMN -> {
                             for (i in FG_X_FRACTIONS.indices) {
                                 val prog = (FG_Y_OFFSETS[i] + drift * FG_SPEEDS[i]) % 1f
-                                val px = w * FG_X_FRACTIONS[i] + sin(prog * twoPi + i * 1.4f) * 14f * dp1
-                                val py = prog * (h + 24f * dp1) - 12f * dp1
+                                val px = fgBaseX[i] + sin(prog * twoPi + i * 1.4f) * 14f * dp1
+                                val py = prog * hSpan - hOffset
                                 val r = (3.8f + (i % 2) * 1.1f) * dp1
-                                rotate(drift * 360f + i * 65f, pivot = Offset(px, py)) {
-                                    drawOval(leafCols[i % 3], Offset(px - r, py - r * 0.52f), Size(r * 2f, r * 1.04f))
-                                }
+                                fillPaint.color = leafArgbs[i % 3]
+                                nc.save()
+                                nc.rotate(drift * 360f + i * 65f, px, py)
+                                nc.drawOval(px - r, py - r * 0.52f, px + r, py + r * 0.52f, fillPaint)
+                                nc.restore()
                             }
                         }
                         SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> Unit
@@ -475,12 +582,14 @@ fun ItvSeasonalForegroundOverlay(
 
 /**
  * Piece 4: Full Illustrated Seasonal Tree Backdrop for the open Character Stage.
- * Caches all static tree & hill Paths via drawWithCache so twinkling only repaints cached Paths.
+ * Bakes all static trees, hills, trunks, and strokes ONCE per (size, season, isDark) into a
+ * cached ImageBitmap so animated ticks only blit 1 texture + draw lightweight ornament/sun halos.
  */
 @Composable
 fun ItvCharacterSeasonalStageBackdrop(
     modifier: Modifier = Modifier,
-    seasonMode: SeasonThemeMode = UserThemeStore.rememberSeasonMode()
+    seasonMode: SeasonThemeMode = UserThemeStore.rememberSeasonMode(),
+    active: Boolean = true
 ) {
     val activeSeason = remember(seasonMode) { UserThemeStore.resolveActiveSeason(seasonMode) }
     if (activeSeason == SeasonThemeMode.OFF) return
@@ -488,10 +597,11 @@ fun ItvCharacterSeasonalStageBackdrop(
     val isDark = LocalDarkTheme.current
     val inkColor = ItvInkBorder
 
-    val stageTimeMsState: State<Long> = if (activeSeason == SeasonThemeMode.WINTER || activeSeason == SeasonThemeMode.SUMMER) {
+    val hasStageMotion = active && (activeSeason == SeasonThemeMode.WINTER || activeSeason == SeasonThemeMode.SUMMER)
+    val stageTimeMsState: State<Long>? = if (hasStageMotion) {
         rememberThrottledSeasonalTimeMs(frameIntervalMs = 16L)
     } else {
-        remember { mutableLongStateOf(1300L) }
+        null
     }
 
     Box(
@@ -601,28 +711,43 @@ fun ItvCharacterSeasonalStageBackdrop(
 
                 val ornRed = Color(0xFFD94A4A)
                 val ornGold = Color(0xFFF7C948)
-                val ornPts = arrayOf(
-                    Offset(xmasBase.x - xmasW * 0.12f, xmasTopY + xmasH * 0.28f),
-                    Offset(xmasBase.x + xmasW * 0.14f, xmasTopY + xmasH * 0.48f),
-                    Offset(xmasBase.x - xmasW * 0.20f, xmasTopY + xmasH * 0.60f),
-                    Offset(xmasBase.x + xmasW * 0.22f, xmasTopY + xmasH * 0.74f),
-                    Offset(xmasBase.x - xmasW * 0.06f, xmasTopY + xmasH * 0.76f)
+                val ornXs = floatArrayOf(
+                    xmasBase.x - xmasW * 0.12f,
+                    xmasBase.x + xmasW * 0.14f,
+                    xmasBase.x - xmasW * 0.20f,
+                    xmasBase.x + xmasW * 0.22f,
+                    xmasBase.x - xmasW * 0.06f
                 )
-                val ornCols = arrayOf(ornRed, ornGold, ornGold, ornRed, Color.White)
-                val starPos = Offset(xmasBase.x, xmasTopY - 4f * dp1)
+                val ornYs = floatArrayOf(
+                    xmasTopY + xmasH * 0.28f,
+                    xmasTopY + xmasH * 0.48f,
+                    xmasTopY + xmasH * 0.60f,
+                    xmasTopY + xmasH * 0.74f,
+                    xmasTopY + xmasH * 0.76f
+                )
+                val ornRgbs = intArrayOf(
+                    ornRed.toArgb(),
+                    ornGold.toArgb(),
+                    ornGold.toArgb(),
+                    ornRed.toArgb(),
+                    Color.White.toArgb()
+                )
+                val starX = xmasBase.x
+                val starY = xmasTopY - 4f * dp1
+                val ornGoldRgb = ornGold.toArgb()
 
-                val sunCenter = Offset(w * 0.76f, h * 0.24f)
+                val sunCenterX = w * 0.76f
+                val sunCenterY = h * 0.24f
+                val sunCenter = Offset(sunCenterX, sunCenterY)
                 val sunCol = if (isDark) Color(0xFFFFD85E) else Color(0xFFF5B53B)
+                val sunRgb = sunCol.toArgb()
 
-                onDrawBehind {
-                    val twinkle = pingPongFraction(stageTimeMsState.value, 2_600L)
-
+                val renderStaticStage: DrawScope.() -> Unit = {
                     drawPath(hillPath, color = hillFill)
                     drawPath(hillArcPath, color = inkColor.copy(alpha = 0.42f), style = hillStroke)
 
                     when (activeSeason) {
                         SeasonThemeMode.WINTER -> {
-                            // Big hand-inked Christmas Tree
                             val trunkRectTop = Offset(xmasBase.x - xmasW * 0.11f, xmasBase.y - xmasH * 0.16f)
                             val trunkRectSize = Size(xmasW * 0.22f, xmasH * 0.18f)
                             drawRect(trunkFill, trunkRectTop, trunkRectSize)
@@ -631,17 +756,13 @@ fun ItvCharacterSeasonalStageBackdrop(
                                 drawPath(p, xmasFill)
                                 drawPath(p, inkColor.copy(alpha = 0.75f), style = xmasStroke)
                             }
-                            for (i in ornPts.indices) {
-                                val p = if (i % 2 == 0) twinkle else 1f - twinkle
-                                val col = ornCols[i]
-                                drawCircle(col.copy(alpha = 0.22f + p * 0.28f), (4.5f + p * 2f) * dp1, ornPts[i])
-                                drawCircle(col, 3f * dp1, ornPts[i])
+                            for (i in ornXs.indices) {
+                                drawCircle(Color(ornRgbs[i]), 3f * dp1, Offset(ornXs[i], ornYs[i]))
                             }
-                            drawCircle(ornGold.copy(alpha = 0.26f + twinkle * 0.32f), (8f + twinkle * 3f) * dp1, starPos)
+                            val starPos = Offset(starX, starY)
                             drawCircle(ornGold, 4.5f * dp1, starPos)
                             drawCircle(inkColor.copy(alpha = 0.65f), 4.5f * dp1, starPos, style = starRimStroke)
 
-                            // Cozy snow-dusted pine on right
                             drawRect(trunkFill, Offset(pineBase.x - pineW * 0.12f, pineBase.y - pineH * 0.18f), Size(pineW * 0.24f, pineH * 0.20f))
                             pineLower?.let { drawPath(it, pineFill); drawPath(it, inkColor.copy(alpha = 0.7f), style = pineStroke) }
                             pineUpper?.let { drawPath(it, pineFill); drawPath(it, inkColor.copy(alpha = 0.7f), style = pineStroke) }
@@ -666,15 +787,14 @@ fun ItvCharacterSeasonalStageBackdrop(
                             )
                         }
                         SeasonThemeMode.SUMMER -> {
-                            drawCircle(sunCol.copy(alpha = 0.22f + twinkle * 0.14f), (26f + twinkle * 5f) * dp1, sunCenter)
                             for (i in 0 until 8) {
                                 val rad = (i * 45.0) * PI / 180.0
                                 val c = cos(rad).toFloat()
                                 val s = sin(rad).toFloat()
                                 drawLine(
                                     color = sunCol,
-                                    start = Offset(sunCenter.x + c * 17f * dp1, sunCenter.y + s * 17f * dp1),
-                                    end = Offset(sunCenter.x + c * 25f * dp1, sunCenter.y + s * 25f * dp1),
+                                    start = Offset(sunCenterX + c * 17f * dp1, sunCenterY + s * 17f * dp1),
+                                    end = Offset(sunCenterX + c * 25f * dp1, sunCenterY + s * 25f * dp1),
                                     strokeWidth = 2.2f * dp1,
                                     cap = StrokeCap.Round
                                 )
@@ -705,6 +825,64 @@ fun ItvCharacterSeasonalStageBackdrop(
                             )
                         }
                         SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> Unit
+                    }
+                }
+
+                val bw = w.roundToInt()
+                val bh = h.roundToInt()
+                val bakedStage: ImageBitmap? = if (bw in 1..2160 && bh in 1..2160) {
+                    runCatching {
+                        val img = ImageBitmap(
+                            width = bw,
+                            height = bh,
+                            config = ImageBitmapConfig.Argb8888,
+                            hasAlpha = true
+                        )
+                        val drawScope = CanvasDrawScope()
+                        drawScope.draw(
+                            density = this,
+                            layoutDirection = layoutDirection,
+                            canvas = Canvas(img),
+                            size = Size(bw.toFloat(), bh.toFloat()),
+                            block = renderStaticStage
+                        )
+                        img
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+                val glowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    style = android.graphics.Paint.Style.FILL
+                }
+
+                onDrawBehind {
+                    // 1. Static baked trees & hills (single GPU texture blit)
+                    if (bakedStage != null) {
+                        drawImage(image = bakedStage, dstSize = dstSize)
+                    } else {
+                        renderStaticStage()
+                    }
+
+                    // 2. Lightweight twinkling halos only (0fps for Spring/Autumn or inactive tab)
+                    val timeState = stageTimeMsState ?: return@onDrawBehind
+                    val twinkle = pingPongFraction(timeState.value, 2_600L)
+                    val nc = drawContext.canvas.nativeCanvas
+
+                    if (activeSeason == SeasonThemeMode.WINTER) {
+                        for (i in ornXs.indices) {
+                            val p = if (i % 2 == 0) twinkle else 1f - twinkle
+                            val a = ((0.22f + p * 0.28f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                            glowPaint.color = (ornRgbs[i] and 0x00FFFFFF) or (a shl 24)
+                            nc.drawCircle(ornXs[i], ornYs[i], (4.5f + p * 2f) * dp1, glowPaint)
+                        }
+                        val sa = ((0.26f + twinkle * 0.32f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                        glowPaint.color = (ornGoldRgb and 0x00FFFFFF) or (sa shl 24)
+                        nc.drawCircle(starX, starY, (8f + twinkle * 3f) * dp1, glowPaint)
+                    } else {
+                        val sa = ((0.22f + twinkle * 0.14f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                        glowPaint.color = (sunRgb and 0x00FFFFFF) or (sa shl 24)
+                        nc.drawCircle(sunCenterX, sunCenterY, (26f + twinkle * 5f) * dp1, glowPaint)
                     }
                 }
             }
@@ -922,7 +1100,7 @@ fun Modifier.itvSeasonalSignboardSurface(
         val sunGold = Color(0xFFF6B73C)
         val rivetCol = if (isDark) Color(0xFFD4B57E).copy(alpha = 0.65f) else Color(0xFFC69755).copy(alpha = 0.65f)
 
-        onDrawBehind {
+        val renderSurface: DrawScope.() -> Unit = {
             // 1. Seasonal vertical gradient matching the main signboard
             drawRect(brush = bgBrush, topLeft = Offset.Zero, size = size)
 
@@ -937,89 +1115,110 @@ fun Modifier.itvSeasonalSignboardSurface(
                 )
             }
 
-            if (accent == SeasonalSurfaceAccent.COMPACT_PILL) return@onDrawBehind
-
-            // 3. Minimal edge-only seasonal micro-accents tucked strictly along outer corners
-            when (activeSeason) {
-                SeasonThemeMode.WINTER -> {
-                    winterSnowRim?.let { drawPath(it, color = snowFill) }
-                    if (accent == SeasonalSurfaceAccent.SUBTLE_TILE) {
-                        val bx = 7.2f * dp1
-                        val by = 6.8f * dp1
-                        drawCircle(Color(0xFF2E7D4F).copy(alpha = 0.85f), 2.0f * dp1, Offset(bx + 2.4f * dp1, by - 0.5f * dp1))
-                        drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.90f), 1.85f * dp1, Offset(bx, by))
-                    } else {
-                        // Wide bar: tiny holly berry accent tucked at top-right corner
-                        val rx = w - 8.5f * dp1
-                        val ry = 6.5f * dp1
-                        drawCircle(Color(0xFF2E7D4F).copy(alpha = 0.80f), 2.1f * dp1, Offset(rx - 2.6f * dp1, ry + 0.6f * dp1))
-                        drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.88f), 1.8f * dp1, Offset(rx, ry))
-                        drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.82f), 1.5f * dp1, Offset(rx - 2.2f * dp1, ry - 1.6f * dp1))
+            if (accent != SeasonalSurfaceAccent.COMPACT_PILL) {
+                // 3. Minimal edge-only seasonal micro-accents tucked strictly along outer corners
+                when (activeSeason) {
+                    SeasonThemeMode.WINTER -> {
+                        winterSnowRim?.let { drawPath(it, color = snowFill) }
+                        if (accent == SeasonalSurfaceAccent.SUBTLE_TILE) {
+                            val bx = 7.2f * dp1
+                            val by = 6.8f * dp1
+                            drawCircle(Color(0xFF2E7D4F).copy(alpha = 0.85f), 2.0f * dp1, Offset(bx + 2.4f * dp1, by - 0.5f * dp1))
+                            drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.90f), 1.85f * dp1, Offset(bx, by))
+                        } else {
+                            // Wide bar: tiny holly berry accent tucked at top-right corner
+                            val rx = w - 8.5f * dp1
+                            val ry = 6.5f * dp1
+                            drawCircle(Color(0xFF2E7D4F).copy(alpha = 0.80f), 2.1f * dp1, Offset(rx - 2.6f * dp1, ry + 0.6f * dp1))
+                            drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.88f), 1.8f * dp1, Offset(rx, ry))
+                            drawCircle(Color(0xFFDC3E3E).copy(alpha = 0.82f), 1.5f * dp1, Offset(rx - 2.2f * dp1, ry - 1.6f * dp1))
+                        }
                     }
-                }
 
-                SeasonThemeMode.SPRING -> {
-                    // Single tiny sakura blossom tucked at outer top-left corner + petal dot at bottom-right
-                    drawBlossomCluster(
-                        center = Offset(7.2f * dp1, 7.0f * dp1),
-                        radius = 3.4f * dp1,
-                        isDark = isDark,
-                        inkColor = inkColor.copy(alpha = 0.55f)
-                    )
-                    if (accent == SeasonalSurfaceAccent.WIDE_BAR) {
+                    SeasonThemeMode.SPRING -> {
+                        // Single tiny sakura blossom tucked at outer top-left corner + petal dot at bottom-right
                         drawBlossomCluster(
-                            center = Offset(w - 7.6f * dp1, h - 7.0f * dp1),
-                            radius = 3.0f * dp1,
+                            center = Offset(7.2f * dp1, 7.0f * dp1),
+                            radius = 3.4f * dp1,
                             isDark = isDark,
+                            inkColor = inkColor.copy(alpha = 0.55f)
+                        )
+                        if (accent == SeasonalSurfaceAccent.WIDE_BAR) {
+                            drawBlossomCluster(
+                                center = Offset(w - 7.6f * dp1, h - 7.0f * dp1),
+                                radius = 3.0f * dp1,
+                                isDark = isDark,
+                                inkColor = inkColor.copy(alpha = 0.50f)
+                            )
+                        } else {
+                            drawCircle(
+                                color = if (isDark) Color(0xFFF6A8C4).copy(alpha = 0.72f) else Color(0xFFF48FB1).copy(alpha = 0.75f),
+                                radius = 1.9f * dp1,
+                                center = Offset(w - 7.0f * dp1, h - 6.8f * dp1)
+                            )
+                        }
+                    }
+
+                    SeasonThemeMode.SUMMER -> {
+                        summerWavePath?.let {
+                            drawPath(it, color = Color(0xFF47B5D8).copy(alpha = 0.40f), style = waveStroke)
+                        }
+                        // Tiny golden 4-point sun sparkle tucked at top-right corner
+                        val sp = Offset(w - 7.8f * dp1, 7.2f * dp1)
+                        val arm = 2.6f * dp1
+                        drawLine(sunGold, Offset(sp.x - arm, sp.y), Offset(sp.x + arm, sp.y), 1.15f * dp1, StrokeCap.Round)
+                        drawLine(sunGold, Offset(sp.x, sp.y - arm), Offset(sp.x, sp.y + arm), 1.15f * dp1, StrokeCap.Round)
+                    }
+
+                    SeasonThemeMode.AUTUMN -> {
+                        drawAutumnLeafMotif(
+                            center = Offset(7.4f * dp1, 7.2f * dp1),
+                            radius = 3.6f * dp1,
+                            angleDeg = -32f,
+                            color = Color(0xFFC84630).copy(alpha = 0.88f),
+                            inkColor = inkColor.copy(alpha = 0.55f)
+                        )
+                        drawAutumnLeafMotif(
+                            center = Offset(w - 7.6f * dp1, h - 7.2f * dp1),
+                            radius = if (accent == SeasonalSurfaceAccent.WIDE_BAR) 3.4f * dp1 else 2.8f * dp1,
+                            angleDeg = 28f,
+                            color = Color(0xFFE6A835).copy(alpha = 0.88f),
                             inkColor = inkColor.copy(alpha = 0.50f)
                         )
-                    } else {
-                        drawCircle(
-                            color = if (isDark) Color(0xFFF6A8C4).copy(alpha = 0.72f) else Color(0xFFF48FB1).copy(alpha = 0.75f),
-                            radius = 1.9f * dp1,
-                            center = Offset(w - 7.0f * dp1, h - 6.8f * dp1)
-                        )
+                    }
+
+                    SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> {
+                        val r = 1.55f * dp1
+                        if (accent == SeasonalSurfaceAccent.WIDE_BAR) {
+                            drawCircle(rivetCol, r, Offset(6.5f * dp1, h * 0.5f))
+                            drawCircle(rivetCol, r, Offset(w - 6.5f * dp1, h * 0.5f))
+                        } else {
+                            drawCircle(rivetCol, r, Offset(6.6f * dp1, 6.6f * dp1))
+                            drawCircle(rivetCol, r, Offset(w - 6.6f * dp1, 6.6f * dp1))
+                        }
                     }
                 }
+            }
+        }
 
-                SeasonThemeMode.SUMMER -> {
-                    summerWavePath?.let {
-                        drawPath(it, color = Color(0xFF47B5D8).copy(alpha = 0.40f), style = waveStroke)
-                    }
-                    // Tiny golden 4-point sun sparkle tucked at top-right corner
-                    val sp = Offset(w - 7.8f * dp1, 7.2f * dp1)
-                    val arm = 2.6f * dp1
-                    drawLine(sunGold, Offset(sp.x - arm, sp.y), Offset(sp.x + arm, sp.y), 1.15f * dp1, StrokeCap.Round)
-                    drawLine(sunGold, Offset(sp.x, sp.y - arm), Offset(sp.x, sp.y + arm), 1.15f * dp1, StrokeCap.Round)
-                }
+        val bw = w.roundToInt()
+        val bh = h.roundToInt()
+        val crPx = clampedRadius.roundToInt()
+        val baked = SeasonalDecorBitmapCache.getOrCreate(
+            key = "surf|${activeSeason.name}|${accent.name}|$isDark|${inkColor.toArgb()}|${bw}x${bh}|$crPx",
+            widthPx = bw,
+            heightPx = bh,
+            density = this,
+            layoutDirection = layoutDirection,
+            render = renderSurface
+        )
+        val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
 
-                SeasonThemeMode.AUTUMN -> {
-                    drawAutumnLeafMotif(
-                        center = Offset(7.4f * dp1, 7.2f * dp1),
-                        radius = 3.6f * dp1,
-                        angleDeg = -32f,
-                        color = Color(0xFFC84630).copy(alpha = 0.88f),
-                        inkColor = inkColor.copy(alpha = 0.55f)
-                    )
-                    drawAutumnLeafMotif(
-                        center = Offset(w - 7.6f * dp1, h - 7.2f * dp1),
-                        radius = if (accent == SeasonalSurfaceAccent.WIDE_BAR) 3.4f * dp1 else 2.8f * dp1,
-                        angleDeg = 28f,
-                        color = Color(0xFFE6A835).copy(alpha = 0.88f),
-                        inkColor = inkColor.copy(alpha = 0.50f)
-                    )
-                }
-
-                SeasonThemeMode.OFF, SeasonThemeMode.AUTO -> {
-                    val r = 1.55f * dp1
-                    if (accent == SeasonalSurfaceAccent.WIDE_BAR) {
-                        drawCircle(rivetCol, r, Offset(6.5f * dp1, h * 0.5f))
-                        drawCircle(rivetCol, r, Offset(w - 6.5f * dp1, h * 0.5f))
-                    } else {
-                        drawCircle(rivetCol, r, Offset(6.6f * dp1, 6.6f * dp1))
-                        drawCircle(rivetCol, r, Offset(w - 6.6f * dp1, 6.6f * dp1))
-                    }
-                }
+        onDrawBehind {
+            if (baked != null) {
+                drawImage(image = baked, dstSize = dstSize)
+            } else {
+                renderSurface()
             }
         }
     }
@@ -1148,7 +1347,7 @@ fun ItvSeasonalTitleSignboard(
                 val vineBrown = if (isDark) Color(0xFFA6866C) else Color(0xFF7B5A42)
                 val springLeafGreen = if (isDark) Color(0xFF66BA7A) else Color(0xFF56A868)
 
-                onDrawBehind {
+                val renderTitlePlaque: DrawScope.() -> Unit = {
                     // 1. Tactile hard drop shadow
                     drawRoundRect(
                         color = shadowColor,
@@ -1318,6 +1517,26 @@ fun ItvSeasonalTitleSignboard(
                             drawCircle(rivetCol, r, Offset(rx2, ry))
                             drawCircle(inkColor, r, Offset(rx2, ry), style = thinStroke)
                         }
+                    }
+                }
+
+                val bw = w.roundToInt()
+                val bh = h.roundToInt()
+                val baked = SeasonalDecorBitmapCache.getOrCreate(
+                    key = "title|${activeSeason.name}|$isDark|${inkColor.toArgb()}|${shadowColor.toArgb()}|${bw}x${bh}",
+                    widthPx = bw,
+                    heightPx = bh,
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    render = renderTitlePlaque
+                )
+                val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+
+                onDrawBehind {
+                    if (baked != null) {
+                        drawImage(image = baked, dstSize = dstSize)
+                    } else {
+                        renderTitlePlaque()
                     }
                 }
             }

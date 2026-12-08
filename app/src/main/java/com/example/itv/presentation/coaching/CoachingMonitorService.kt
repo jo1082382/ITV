@@ -8,7 +8,6 @@ import com.example.itv.infrastructure.observation.accessibility.WritingGuard
 
 
 import kotlinx.coroutines.*
-import androidx.room.withTransaction
 import com.example.itv.infrastructure.jev.*
 import com.example.itv.domain.jev.JevSettings
 import com.example.itv.domain.jev.JevContext
@@ -46,6 +45,7 @@ class CoachingMonitorService : Service() {
         const val EXTRA_KNOCK_SENDER_NAME = "extra_knock_sender_name"
         const val EXTRA_OFFER_ID = "extra_offer_id"
         const val EXTRA_CHOICE = "extra_choice"
+        const val EXTRA_DURATION_OPTION = "extra_duration_option"
         const val EXTRA_BEDTIME_OUTCOME = "extra_bedtime_outcome"
 
         @Volatile
@@ -204,10 +204,11 @@ class CoachingMonitorService : Service() {
             context: android.content.Context,
             offerId: String,
             choice: String,
+            durationOption: com.example.itv.domain.coaching.RestDurationOption? = null,
         ) {
             val runningService = instanceRef?.get()
             if (runningService != null) {
-                runningService.handler.post { runningService.handleNotificationChoice(offerId, choice) }
+                runningService.handler.post { runningService.handleNotificationChoice(offerId, choice, durationOption) }
                 return
             }
             CoachingNotificationOfferBus.clear(offerId)
@@ -216,6 +217,7 @@ class CoachingMonitorService : Service() {
                     action = ACTION_NOTIFICATION_CHOICE
                     putExtra(EXTRA_OFFER_ID, offerId)
                     putExtra(EXTRA_CHOICE, choice)
+                    durationOption?.let { putExtra(EXTRA_DURATION_OPTION, it.name) }
                 }
                 context.startService(intent)
             }
@@ -247,10 +249,6 @@ class CoachingMonitorService : Service() {
     private fun testMode() = CoachingAutoStart.testModeEnabled(this)
     private fun jevMode() = !testMode() && JevFeature.available() && jev.enabled
     private val jevUiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var feedbackView: View? = null
-    private var feedbackQueryPending = false
-    private var feedbackSaving = false
-    private var lastFeedbackQueryElapsed = 0L
 
 
     private val journal: AndroidCoachingJournal by lazy { AndroidCoachingJournal(this) }
@@ -383,8 +381,46 @@ class CoachingMonitorService : Service() {
         val sec = ms / 1000L
         return if (sec % 60L == 0L) "${sec / 60L}분" else "${sec}초"
     }
+    private fun shouldShowLateWakeOption(
+        ambient: com.example.itv.infrastructure.observation.AmbientSnapshot
+    ): Boolean {
+        if (ambient.isBedtimeCareSkippedTonight || ambient.tonightOverrideLabel != null) return false
+        return ambient.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.APPROACHING ||
+            ambient.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.PAST_BEDTIME
+    }
+
     private fun onChoice(title: String, @Suppress("UNUSED_PARAMETER") message: String) {
         if(reactionInProgress)return
+        if (title == CoachingOverlayFactory.LATE_WAKE_TOMORROW_CHOICE) {
+            handler.removeCallbacks(offerTimeout)
+            val activeId = responseController.offerId ?: ("late-" + java.util.UUID.randomUUID().toString().take(4))
+            val isJev = offerFromJev && JevFeature.available() && jev.hasActiveOffer()
+            if (isJev) {
+                jev.respond("LATER")
+            }
+            offerIsPreIntervention = false
+            offerIsFriendKnock = false
+            responseController.offered = false
+            responseController.offerId = null
+            responseController.retryAt = null
+            activeMissionIntensity = null
+            currentRecommendation = null
+            missionController.state.clear()
+            removeOverlay()
+            clearNotificationOffer()
+            InterventionJournal.add(this, activeId, "내일 늦게 일어나요 선택 · 오늘 밤 취침 기준 1회 조정 창 열림")
+            val isDarkRoom = com.example.itv.infrastructure.observation.LightAndBrightnessTracker
+                .getInstance(this).snapshot.value.isEffectiveDarkRoom == true
+            bedtimeCareController.showLateWakeDeferDialog(
+                containerHost = null,
+                isDarkRoom = isDarkRoom,
+                onBack = null,
+                onConfirmed = {
+                    com.example.itv.composition.CoachingAccess.state(this, "오늘 밤 취침 기준 1회 조정 완료")
+                }
+            )
+            return
+        }
         if(retryVisible) {
             if(!isRestMissionFailure && missionFromJev && !canContinueJevRetry()) { removeOverlay();return }
             when (title) {
@@ -562,6 +598,7 @@ class CoachingMonitorService : Service() {
                 markSessionSuppressed()
                 activeMissionIntensity = null
                 currentRecommendation = null
+                currentDurationOptions = emptyMap()
                 missionController.state.clear()
                 val dismissResult = recordRealCoachingDismiss()
                 val dismissSubline = com.example.itv.domain.coaching.DailyDismissPolicy.dropReactionSubline(dismissResult)
@@ -577,6 +614,37 @@ class CoachingMonitorService : Service() {
     }
 
     private var currentRecommendation: com.example.itv.domain.coaching.RestRecommendation? = null
+    private var currentDurationOptions: Map<com.example.itv.domain.coaching.RestDurationOption, com.example.itv.domain.coaching.RestRecommendation> = emptyMap()
+    private var selectedDurationOption: com.example.itv.domain.coaching.RestDurationOption =
+        com.example.itv.domain.coaching.RestDurationOption.QUICK_30S
+
+    private fun prepareDurationOptions(
+        ambient: com.example.itv.infrastructure.observation.AmbientSnapshot,
+        posture: com.example.itv.domain.coaching.UserPosture = ambient.posture,
+        isStrong: Boolean,
+        shortformAppName: String? = null
+    ): com.example.itv.domain.coaching.RestRecommendation {
+        val missionContext = buildMissionSelectionContext(ambient, posture, shortformAppName)
+        val options = com.example.itv.domain.coaching.RestMissionCatalog.pickOptionsByDuration(
+            posture = posture,
+            isStrong = isStrong,
+            context = missionContext
+        )
+        val defaultOption = com.example.itv.domain.coaching.RestDurationOption.defaultForUsage(usageClock.usedMs)
+        currentDurationOptions = options
+        selectedDurationOption = defaultOption
+        val rec = options[defaultOption]
+            ?: options.values.firstOrNull()
+            ?: com.example.itv.domain.coaching.RestMissionCatalog.pick(
+                posture = posture,
+                isStrong = isStrong,
+                context = missionContext,
+                durationOption = defaultOption,
+                recordCooldown = false
+            )
+        currentRecommendation = rec
+        return rec
+    }
 
     private fun buildMissionSelectionContext(
         ambient: com.example.itv.infrastructure.observation.AmbientSnapshot,
@@ -633,17 +701,22 @@ class CoachingMonitorService : Service() {
         if (!forceGentle) {
             lastOfferedIntensity = effectiveIntensity
         }
-        val missionContext = buildMissionSelectionContext(tracker.snapshot.value, posture)
-        val rec = currentRecommendation ?: com.example.itv.domain.coaching.RestMissionCatalog.pick(posture, isStrong, missionContext).also {
-            currentRecommendation = it
+        if (currentDurationOptions.isEmpty() || currentDurationOptions.values.any { it.isFacedownRequired != isStrong }) {
+            prepareDurationOptions(tracker.snapshot.value, posture, isStrong = isStrong)
         }
+        val chosenOption = selectedDurationOption
+        val rec = currentDurationOptions[chosenOption]
+            ?: currentRecommendation
+            ?: prepareDurationOptions(tracker.snapshot.value, posture, isStrong = isStrong)
+        currentRecommendation = rec
+        com.example.itv.domain.coaching.MissionCooldownTracker.record(rec.title)
         if (rec.isFacedownRequired) {
             tracker.onFacedownDetectedWhileScreenOn = {
                 com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
             }
             tracker.startFacedownMonitoring()
         }
-        val calculatedRestMs = TestCoachingPolicy.calculateRestMs(missionFromJev, usageClock.usedMs)
+        val calculatedRestMs = chosenOption.durationMs(useTestMode = testMode())
         missionController.begin(
             id = id,
             now = SystemClock.elapsedRealtime(),
@@ -653,7 +726,8 @@ class CoachingMonitorService : Service() {
             continuousUsedMs = usageClock.usedMs,
             customRestMs = calculatedRestMs,
             rewardEligible = rewardEligible,
-            deferStartTimeout = deferStartTimeout
+            deferStartTimeout = deferStartTimeout,
+            durationOption = chosenOption
         )
     }
     /**
@@ -742,9 +816,10 @@ class CoachingMonitorService : Service() {
         val restMs = if (title == "쉬기" && missionController.state.id != null) {
             missionController.state.remainingRestMs.takeIf { it > 0L } ?: missionController.state.requiredRestMs
         } else {
-            TestCoachingPolicy.calculateRestMs(useJev, usageClock.usedMs)
+            selectedDurationOption.durationMs(useTestMode = testMode())
         }
         val restSec = restMs / 1000L
+        val allowPicker = title == "쉬기" && !retryVisible && currentDurationOptions.isNotEmpty()
         overlayFactory.playReaction(
             root = root,
             title = title,
@@ -753,7 +828,21 @@ class CoachingMonitorService : Service() {
             restSeconds = restSec,
             recommendation = currentRecommendation,
             dismissSubline = dismissSubline,
-            dismissIsAlert = dismissIsAlert
+            dismissIsAlert = dismissIsAlert,
+            durationOptions = if (allowPicker) currentDurationOptions else emptyMap(),
+            initialDurationOption = selectedDurationOption,
+            useTestModeDurations = testMode(),
+            onDurationOptionChanged = if (allowPicker) { option, chosenRec ->
+                selectedDurationOption = option
+                currentRecommendation = chosenRec
+                com.example.itv.domain.coaching.MissionCooldownTracker.record(chosenRec.title)
+                val updatedRestMs = option.durationMs(useTestMode = testMode())
+                missionController.updateSelectedDuration(option, updatedRestMs)
+                com.example.itv.composition.CoachingAccess.state(
+                    this,
+                    "휴식 시간 ${option.displayLabel(testMode())} 선택 · ${chosenRec.title}"
+                )
+            } else null
         ) {
             if(overlay===root && running) {
                 reactionInProgress=false
@@ -810,7 +899,7 @@ class CoachingMonitorService : Service() {
         if (!retryPending || !running) return
         if (!isRestMissionFailure && missionFromJev && !canContinueJevRetry()) { retryPending = false; return }
         val inActiveRest = missionController.state.id != null && (missionController.state.offAt != null || missionController.state.pending)
-        if (overlay != null || activeNotificationOfferId != null || feedbackView != null || completionView != null || inActiveRest || !unlocked()) return
+        if (overlay != null || activeNotificationOfferId != null || completionView != null || inActiveRest || !unlocked()) return
         val notificationOnly = isNotificationOnlyActive()
         if (!com.example.itv.composition.CoachingAccess.ready(this)) return
         if (!notificationOnly && !Settings.canDrawOverlays(this)) return
@@ -896,7 +985,11 @@ class CoachingMonitorService : Service() {
                     handler.post {
                         val locked = com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
                         if (!locked) {
-                            android.widget.Toast.makeText(applicationContext, "엎어둠 감지! 전원 버튼을 눌러 화면을 꺼주세요.", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(
+                            applicationContext,
+                            com.example.itv.presentation.components.ItvFeedbackCopy.FACEDOWN_DETECTED_LOCK_FALLBACK,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                         }
                     }
                 }
@@ -1098,26 +1191,15 @@ class CoachingMonitorService : Service() {
                     buildMissionSelectionContext(ambient, ambient.posture)
                 ).also { persistentRestHudRec = it }
             }
-            val targetTimeCal = java.util.Calendar.getInstance().apply {
-                add(java.util.Calendar.SECOND, remainingSec.toInt())
-                if (get(java.util.Calendar.SECOND) > 0) {
-                    add(java.util.Calendar.MINUTE, 1)
-                    set(java.util.Calendar.SECOND, 0)
-                }
-            }
-            val targetTimeStr = String.format(
-                java.util.Locale.KOREA,
-                "%02d시 %02d분",
-                targetTimeCal.get(java.util.Calendar.HOUR_OF_DAY),
-                targetTimeCal.get(java.util.Calendar.MINUTE)
+            val targetDisplay = com.example.itv.domain.coaching.RestTimeDisplayPolicy.buildTargetDisplay(
+                restSeconds = remainingSec,
+                prepareSeconds = 0L
             )
-            val restMinutes = (remainingSec + 59L) / 60L
-            val restDisplayDesc = if (remainingSec >= 60L) "${restMinutes}분" else "${remainingSec}초"
 
             overlayFactory.showMissionCountdownHud(
                 rec = rec,
-                targetTimeStr = targetTimeStr,
-                restDisplayDesc = restDisplayDesc,
+                targetTimeStr = targetDisplay.approxEndTimeText,
+                restDisplayDesc = targetDisplay.durationText,
                 prepareSeconds = 0L,
                 isResume = true,
                 remainingRestSeconds = remainingSec
@@ -1268,9 +1350,15 @@ class CoachingMonitorService : Service() {
         if (missionController.state.id == null) return
         if (isNotificationOnlyActive() || !Settings.canDrawOverlays(this)) {
             val isStrongMission = missionController.state.isStrong
-            val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(this, isStrongMission)
+            val completedOption = missionController.state.selectedDurationOption
+            val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(
+                context = this,
+                isStrong = isStrongMission,
+                durationOption = completedOption
+            )
             missionController.completionDisplayed()
             currentRecommendation = null
+            currentDurationOptions = emptyMap()
             activeMissionIntensity = null
             postMissionCompleteNotification(grant)
             return
@@ -1284,7 +1372,12 @@ class CoachingMonitorService : Service() {
             // 탭 전에 오버레이가 닫히더라도 EXP·포인트가 유실되지 않도록 합니다.
             val isStrongMission = missionController.state.isStrong ||
                 currentRecommendation?.isFacedownRequired == true
-            val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(this, isStrongMission)
+            val completedOption = missionController.state.selectedDurationOption
+            val grant = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(
+                context = this,
+                isStrong = isStrongMission,
+                durationOption = completedOption
+            )
             overlayFactory.setCompletionReward(box, grant)
             missionController.completionDisplayed()
             overlayFactory.attachControls(box)
@@ -1297,6 +1390,7 @@ class CoachingMonitorService : Service() {
         completionView = null
         if (!missionController.state.pending && missionController.state.id == null) {
             currentRecommendation = null
+            currentDurationOptions = emptyMap()
             activeMissionIntensity = null
         }
     }
@@ -1574,6 +1668,9 @@ class CoachingMonitorService : Service() {
             if (com.example.itv.presentation.coaching.LongformDiagnosticHud.isShowing) {
                 com.example.itv.presentation.coaching.LongformDiagnosticHud.setSleepingState(false)
             }
+            if (com.example.itv.presentation.coaching.MiniMungOverlay.isShowing) {
+                com.example.itv.presentation.coaching.MiniMungOverlay.setSleepingState(false)
+            }
             if (jevMode()) {
                 jev.resetProbability("SCREEN_OFF_NATURAL_REST")
             }
@@ -1597,7 +1694,6 @@ class CoachingMonitorService : Service() {
             val nowElapsed = SystemClock.elapsedRealtime()
             val ownAppIdleNow = WritingGuard.inAppForeground &&
                 overlay == null &&
-                feedbackView == null &&
                 completionView == null &&
                 missionController.state.id == null &&
                 !reactionInProgress &&
@@ -1609,7 +1705,7 @@ class CoachingMonitorService : Service() {
             // Once the initial entry tick has paused usageClock/Jev and updated diagnostics, stay
             // completely quiet on the main thread (no Binder IPCs, no JevState allocations, no
             // WeeklyMailbox checks) and wake immediately via notifyOwnAppExited() or screen events.
-            if (ownAppIdleNow && ownAppIdleSettled && !diagnosticsUiActive && !LongformDiagnosticHud.isExpanded) {
+            if (ownAppIdleNow && ownAppIdleSettled && !diagnosticsUiActive && !LongformDiagnosticHud.isExpanded && !MiniMungOverlay.isExpanded) {
                 val isUnlockedNow = unlocked()
                 if (!isUnlockedNow) {
                     ownAppIdleSettled = false
@@ -1721,7 +1817,6 @@ class CoachingMonitorService : Service() {
             }
             val ownAppIdle = WritingGuard.inAppForeground &&
                 overlay == null &&
-                feedbackView == null &&
                 completionView == null &&
                 missionController.state.id == null &&
                 !reactionInProgress &&
@@ -1739,10 +1834,7 @@ class CoachingMonitorService : Service() {
                 checkBedtimeSnooze(nowElapsed, fromTransition = false)
                 checkPassiveSleep(nowElapsed, using, isWriting)
                 checkRetry()
-                if (feedbackView != null && (!using || !canShowJevFeedback())) dismissJevFeedback()
-                maybeShowJevFeedback()
                 val overlayOrMissionActive = overlay != null ||
-                    feedbackView != null ||
                     completionView != null ||
                     missionController.state.id != null ||
                     reactionInProgress ||
@@ -1771,7 +1863,7 @@ class CoachingMonitorService : Service() {
             }
             publishDiagnostics()
             val nextTickDelayMs = when {
-                ownAppIdle && !diagnosticsUiActive && !LongformDiagnosticHud.isExpanded -> 10_000L
+                ownAppIdle && !diagnosticsUiActive && !LongformDiagnosticHud.isExpanded && !MiniMungOverlay.isExpanded -> 10_000L
                 ownAppIdle -> 2500L
                 else -> 1000L
             }
@@ -1829,7 +1921,7 @@ class CoachingMonitorService : Service() {
         if (isInActivePhoneOrVoipCall()) return false
         if (!transition && lastUnlockedElapsed > 0L && (now - lastUnlockedElapsed) < 5000L) return false
         if (overlay != null || activeNotificationOfferId != null || notificationChoiceSheetOpen ||
-            feedbackView != null || completionView != null ||
+            completionView != null ||
             missionController.state.id != null || bedtimeCareController.isDialogShowing()
         ) return false
         if (responseController.offered || responseController.suppressed) return false
@@ -1843,18 +1935,20 @@ class CoachingMonitorService : Service() {
         } else {
             usageClock.usedMs
         }
-        val resolvedBedtimeDistance = if (ambient.hasWokenUpFromSleep) {
-            ambient.effectiveBedtimeDistanceMinutes
-        } else {
-            ambient.effectiveBedtimeDistanceMinutes ?: jev.state.value.context?.bedtimePassedMinutes
+        val resolvedBedtimeDistance = when {
+            ambient.isBedtimeCareSkippedTonight -> null
+            ambient.hasWokenUpFromSleep -> ambient.effectiveBedtimeDistanceMinutes
+            else -> ambient.effectiveBedtimeDistanceMinutes ?: jev.state.value.context?.bedtimePassedMinutes
         }
         val decision = com.example.itv.domain.coaching.ContextualPreInterventionPolicy.evaluate(
             ambientLux = darkStatus.lux,
             isOccluded = darkStatus.isOccluded,
             bedtimeDistanceMinutes = resolvedBedtimeDistance,
-            isPastBedtime = !ambient.hasWokenUpFromSleep &&
+            isPastBedtime = !ambient.isBedtimeCareSkippedTonight &&
+                !ambient.hasWokenUpFromSleep &&
                 ambient.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.PAST_BEDTIME,
-            isApproachingBedtime = !ambient.hasWokenUpFromSleep &&
+            isApproachingBedtime = !ambient.isBedtimeCareSkippedTonight &&
+                !ambient.hasWokenUpFromSleep &&
                 ambient.bedtimePhase == com.example.itv.infrastructure.observation.BedtimePhase.APPROACHING,
             continuousUsedMs = currentContinuousMs,
             darkAccumulatedMs = darkUsageAccumulatedMs,
@@ -1864,8 +1958,13 @@ class CoachingMonitorService : Service() {
             isLikelyShadow = darkStatus.isLikelyShadow,
             isLyingDown = darkStatus.isLyingDown,
             isEveningOrNight = darkStatus.isEveningOrNight,
-            recommendedRangeMinutes = if (ambient.isUsingRecommendedBedtime) ambient.recommendedBedtimeRangeMinutes else null,
-            recommendedWindowLabel = if (ambient.isUsingRecommendedBedtime) ambient.recommendedBedtimeWindowLabel else null
+            recommendedRangeMinutes = if (!ambient.isBedtimeCareSkippedTonight && ambient.isUsingRecommendedBedtime) {
+                ambient.recommendedBedtimeRangeMinutes
+            } else null,
+            recommendedWindowLabel = if (!ambient.isBedtimeCareSkippedTonight && ambient.isUsingRecommendedBedtime) {
+                ambient.recommendedBedtimeWindowLabel
+            } else null,
+            isIrregularBedtimePattern = ambient.isIrregularBedtimePattern
         ) ?: return false
 
         if (isLandscapeNow()) {
@@ -1881,7 +1980,7 @@ class CoachingMonitorService : Service() {
         transition: Boolean
     ): Boolean {
         if (overlay != null || activeNotificationOfferId != null || notificationChoiceSheetOpen ||
-            feedbackView != null || completionView != null ||
+            completionView != null ||
             missionController.state.id != null || bedtimeCareController.isDialogShowing()
         ) return false
         if (isInActivePhoneOrVoipCall()) return false
@@ -1930,9 +2029,8 @@ class CoachingMonitorService : Service() {
         }
 
         val ambient = com.example.itv.infrastructure.observation.LightAndBrightnessTracker.getInstance(this).snapshot.value
-        val missionContext = buildMissionSelectionContext(ambient, ambient.posture)
-        val rec = com.example.itv.domain.coaching.RestMissionCatalog.pick(ambient.posture, false, missionContext)
-        currentRecommendation = rec
+        val showLateWake = shouldShowLateWakeOption(ambient)
+        val rec = prepareDurationOptions(ambient, ambient.posture, isStrong = false)
         lastOfferedIntensity = CharacterIntensity.GENTLE
         if (notificationOnly) {
             val now = SystemClock.elapsedRealtime()
@@ -1955,8 +2053,12 @@ class CoachingMonitorService : Service() {
                 tone = coachingSettings.tone,
                 intensity = CharacterIntensity.GENTLE,
                 isPreIntervention = true,
+                showLateWakeOption = showLateWake,
                 customBodyOverride = decision.bubbleContent.toPlainText(),
-                requiredRestSeconds = TestCoachingPolicy.calculateRestMs(false, usageClock.usedMs) / 1000L,
+                requiredRestSeconds = selectedDurationOption.durationSeconds(testMode()),
+                defaultDurationOption = selectedDurationOption,
+                durationRecommendations = currentDurationOptions,
+                useTestModeDurations = testMode(),
             )
             handler.removeCallbacks(offerTimeout)
             handler.postDelayed(offerTimeout, 45_000L)
@@ -1968,7 +2070,8 @@ class CoachingMonitorService : Service() {
             listOf(decision.reason),
             intensityOverride = CharacterIntensity.GENTLE,
             recommendation = rec,
-            bubbleOverride = decision.bubbleContent
+            bubbleOverride = decision.bubbleContent,
+            showLateWakeOption = showLateWake
         )
         return try {
             val now = SystemClock.elapsedRealtime()
@@ -2056,7 +2159,7 @@ class CoachingMonitorService : Service() {
         if (!shown) {
             android.widget.Toast.makeText(
                 this,
-                "오버레이/알림 권한을 확인하거나 기존 팝업을 닫은 뒤 다시 눌러주세요.",
+                "오버레이·알림 권한을 확인하거나 열린 팝업을 닫은 뒤 다시 눌러 주세요",
                 android.widget.Toast.LENGTH_SHORT
             ).show()
         }
@@ -2092,7 +2195,7 @@ class CoachingMonitorService : Service() {
         knock: com.example.itv.domain.social.FriendKnockRecord,
         isLocalTest: Boolean
     ): Boolean {
-        if (overlay != null || activeNotificationOfferId != null || feedbackView != null || completionView != null ||
+        if (overlay != null || activeNotificationOfferId != null || completionView != null ||
             missionController.state.id != null || bedtimeCareController.isDialogShowing() ||
             reactionInProgress || retryVisible
         ) return false
@@ -2245,6 +2348,9 @@ class CoachingMonitorService : Service() {
             if (com.example.itv.presentation.coaching.LongformDiagnosticHud.isShowing) {
                 com.example.itv.presentation.coaching.LongformDiagnosticHud.setSleepingState(false)
             }
+            if (com.example.itv.presentation.coaching.MiniMungOverlay.isShowing) {
+                com.example.itv.presentation.coaching.MiniMungOverlay.setSleepingState(false)
+            }
             return
         }
 
@@ -2321,7 +2427,7 @@ class CoachingMonitorService : Service() {
             deferredImmersionBannerTracker.resetWaitingEpisode()
             return
         }
-        if (overlay != null || activeNotificationOfferId != null || feedbackView != null ||
+        if (overlay != null || activeNotificationOfferId != null ||
             completionView != null || missionController.state.id != null ||
             reactionInProgress || retryVisible || bedtimeCareController.isDialogShowing()
         ) {
@@ -2478,7 +2584,7 @@ class CoachingMonitorService : Service() {
             is com.example.itv.domain.sleep.BedtimeSnoozeAction.TriggerFinalCheckIn -> {
                 if (isInActivePhoneOrVoipCall()) return false
                 if (overlay != null || activeNotificationOfferId != null || notificationChoiceSheetOpen ||
-                    feedbackView != null || completionView != null ||
+                    completionView != null ||
                     missionController.state.id != null || bedtimeCareController.isDialogShowing()
                 ) return false
                 if (WritingGuard.blockReason() != null || observer.snapshot().isActivelyWriting()) return false
@@ -2617,7 +2723,6 @@ class CoachingMonitorService : Service() {
         val isDarkAmbient = ambient.lux == null || ambient.lux <= 25f
         val isDimIndoorAmbient = !isDarkAmbient && ambient.lux != null && ambient.lux <= 80f
         val busy = overlay != null ||
-            feedbackView != null ||
             completionView != null ||
             missionController.state.id != null ||
             reactionInProgress ||
@@ -2868,7 +2973,7 @@ class CoachingMonitorService : Service() {
         val hadDeferred = landscapeDeferred
         landscapeDeferred = false
         if (!running || isLandscapeNow() || !unlocked()) return
-        if (overlay != null || feedbackView != null || completionView != null ||
+        if (overlay != null || completionView != null ||
             missionController.state.id != null || bedtimeCareController.isDialogShowing()
         ) return
         if (tryShowPendingFriendKnock()) return
@@ -2922,7 +3027,10 @@ class CoachingMonitorService : Service() {
         if (intent?.action == ACTION_NOTIFICATION_CHOICE) {
             val offerId = intent.getStringExtra(EXTRA_OFFER_ID)
             val choice = intent.getStringExtra(EXTRA_CHOICE) ?: "닫기"
-            handleNotificationChoice(offerId, choice)
+            val durationOpt = com.example.itv.domain.coaching.RestDurationOption.fromNameOrNull(
+                intent.getStringExtra(EXTRA_DURATION_OPTION)
+            )
+            handleNotificationChoice(offerId, choice, durationOpt)
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_BEDTIME_CARE_OUTCOME) {
@@ -3018,21 +3126,20 @@ class CoachingMonitorService : Service() {
     ) {
         val notificationOnly = isNotificationOnlyActive()
         if (!notificationOnly && !Settings.canDrawOverlays(this)) {
-            android.widget.Toast.makeText(this, "다른 앱 위에 표시(오버레이) 권한을 먼저 허용해 주세요.", android.widget.Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.warning(this, "다른 앱 위에 표시 권한을 먼저 허용해 주세요")
             return
         }
         if (notificationOnly && !com.example.itv.composition.CoachingAccess.notifications(this)) {
-            android.widget.Toast.makeText(this, "알림 권한을 먼저 허용해 주세요.", android.widget.Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.warning(this, "알림 권한을 먼저 허용해 주세요")
             return
         }
         val currentFg = JevObservationHub.foregroundPackage
         if (com.example.itv.infrastructure.observation.GeneralAppTracker.isFinancialPackage(currentFg)) {
-            android.widget.Toast.makeText(this, "금융/뱅킹 앱 사용 중에는 개입이 발생하지 않습니다.", android.widget.Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.info(this, "금융·뱅킹 앱을 쓰는 동안에는 방해하지 않아요")
             return
         }
         removeOverlay()
         clearNotificationOffer()
-        dismissJevFeedback()
         dismissCompletion()
         val tracker = com.example.itv.infrastructure.observation.LightAndBrightnessTracker.getInstance(this)
         val ambient = tracker.snapshot.value
@@ -3051,9 +3158,8 @@ class CoachingMonitorService : Service() {
             ?: if (forceStrong) CharacterIntensity.STRONG else getEffectiveIntensity()
         lastOfferedIntensity = effectiveIntensity
         val isStrong = effectiveIntensity == CharacterIntensity.STRONG
-        val missionContext = buildMissionSelectionContext(ambient, ambient.posture)
-        val rec = com.example.itv.domain.coaching.RestMissionCatalog.pick(ambient.posture, isStrong, missionContext)
-        currentRecommendation = rec
+        val showLateWake = shouldShowLateWakeOption(ambient)
+        val rec = prepareDurationOptions(ambient, ambient.posture, isStrong = isStrong)
         if (notificationOnly) {
             val coachingSettings = com.example.itv.infrastructure.coaching.UserCoachingSettingsStore.getInstance(this).loadSettings()
             val offerId = "test-" + java.util.UUID.randomUUID().toString().take(4)
@@ -3070,15 +3176,18 @@ class CoachingMonitorService : Service() {
                 recommendation = rec,
                 tone = toneOverride ?: coachingSettings.tone,
                 intensity = effectiveIntensity,
-                requiredRestSeconds = TestCoachingPolicy.calculateRestMs(false, usageClock.usedMs) / 1000L,
+                showLateWakeOption = showLateWake,
+                requiredRestSeconds = selectedDurationOption.durationSeconds(testMode()),
+                defaultDurationOption = selectedDurationOption,
+                durationRecommendations = currentDurationOptions,
+                useTestModeDurations = testMode(),
             )
             handler.removeCallbacks(offerTimeout)
             handler.postDelayed(offerTimeout, 60_000L)
-            android.widget.Toast.makeText(
+            com.example.itv.presentation.components.ItvToast.info(
                 this,
-                "상단 알림을 보냈어요! 알림을 눌러 휴식 선택지를 확인해 보세요.",
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
+                "상단 알림을 보냈어요. 알림을 눌러 휴식 방법을 골라 보세요"
+            )
             return
         }
         val (root, params) = overlayFactory.offer(
@@ -3086,7 +3195,8 @@ class CoachingMonitorService : Service() {
             reasons = reasons,
             intensityOverride = effectiveIntensity,
             toneOverride = toneOverride,
-            recommendation = rec
+            recommendation = rec,
+            showLateWakeOption = showLateWake
         )
         try {
             wm.addView(root, params); overlay = root; offerFromJev = false
@@ -3110,7 +3220,11 @@ class CoachingMonitorService : Service() {
                         }
                         val locked = com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
                         if (!locked) {
-                            android.widget.Toast.makeText(applicationContext, "엎어둠 감지! 전원 버튼을 눌러 화면을 꺼주세요.", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(
+                            applicationContext,
+                            com.example.itv.presentation.components.ItvFeedbackCopy.FACEDOWN_DETECTED_LOCK_FALLBACK,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                         }
                     }
                 }
@@ -3368,7 +3482,9 @@ class CoachingMonitorService : Service() {
         // 1) ambient.isBedtimeCandidate && coachingSettings.bedtimeCareEnabled
         // 2) 기준 취침 시각(권장 우선, 추정 폴백) 전 1시간 이내(isPreBedtime)라면 어두운 방에서 30분(테스트 30초) 이상 연속 사용했을 때만 취침 케어로 전환
         //    (취침 전 연속 사용 시간이 부족하다면 일반 강아지 코칭으로 진행)
-        val shouldTriggerBedtimeCare = ambient.isBedtimeCandidate && coachingSettings.bedtimeCareEnabled &&
+        val shouldTriggerBedtimeCare = ambient.isBedtimeCandidate &&
+            !ambient.isBedtimeCareSkippedTonight &&
+            coachingSettings.bedtimeCareEnabled &&
             (!isPreBedtime || isLongUsageBeforeBed)
         val bypassJevGateForNightBudget = forceNightBedtimeCare && shouldTriggerBedtimeCare
 
@@ -3384,7 +3500,7 @@ class CoachingMonitorService : Service() {
             if (SystemClock.elapsedRealtime() - safeAt < 5000L) return
         }
         val notificationOnly = isNotificationOnlyActive()
-        if (feedbackView != null || completionView != null || missionController.state.id != null || overlay != null || activeNotificationOfferId != null || !unlocked() || !com.example.itv.composition.CoachingAccess.ready(this)) return
+        if (completionView != null || missionController.state.id != null || overlay != null || activeNotificationOfferId != null || !unlocked() || !com.example.itv.composition.CoachingAccess.ready(this)) return
         if (!notificationOnly && !Settings.canDrawOverlays(this)) return
 
         // 가로 모드(전체화면 영상·게임 등)에서는 자동 개입을 보류하고 세로 모드 전환 시 재평가·표시합니다.
@@ -3468,6 +3584,9 @@ class CoachingMonitorService : Service() {
             if (com.example.itv.presentation.coaching.LongformDiagnosticHud.isShowing) {
                 com.example.itv.presentation.coaching.LongformDiagnosticHud.setSleepingState(false)
             }
+            if (com.example.itv.presentation.coaching.MiniMungOverlay.isShowing) {
+                com.example.itv.presentation.coaching.MiniMungOverlay.setSleepingState(false)
+            }
 
             if (notificationOnly) {
                 val missionContext = buildMissionSelectionContext(ambient, ambient.posture, shortformApp)
@@ -3544,9 +3663,8 @@ class CoachingMonitorService : Service() {
         val effectiveIntensity = getEffectiveIntensity()
         lastOfferedIntensity = effectiveIntensity
         val isStrong = effectiveIntensity == CharacterIntensity.STRONG
-        val missionContext = buildMissionSelectionContext(ambient, ambient.posture, shortformApp)
-        val rec = com.example.itv.domain.coaching.RestMissionCatalog.pick(ambient.posture, isStrong, missionContext)
-        currentRecommendation = rec
+        val showLateWake = shouldShowLateWakeOption(ambient)
+        val rec = prepareDurationOptions(ambient, ambient.posture, isStrong = isStrong, shortformAppName = shortformApp)
         if (notificationOnly) {
             val offerId = jevOfferId ?: java.util.UUID.randomUUID().toString().take(8)
             val notifyResponseMs = maxOf(responseMs, 45_000L)
@@ -3575,14 +3693,24 @@ class CoachingMonitorService : Service() {
                 recommendation = rec,
                 tone = coachingSettings.tone,
                 intensity = effectiveIntensity,
-                requiredRestSeconds = TestCoachingPolicy.calculateRestMs(isJev, usageClock.usedMs) / 1000L,
+                showLateWakeOption = showLateWake,
+                requiredRestSeconds = selectedDurationOption.durationSeconds(testMode()),
+                defaultDurationOption = selectedDurationOption,
+                durationRecommendations = currentDurationOptions,
+                useTestModeDurations = testMode(),
             )
             handler.removeCallbacks(offerTimeout)
             handler.postDelayed(offerTimeout, notifyResponseMs)
             com.example.itv.composition.CoachingAccess.state(this, "알림 코칭 전송됨 · 알림 탭 시 선택지 표시")
             return
         }
-        val (root, params) = overlayFactory.offer(::onChoice, reasons, intensityOverride = effectiveIntensity, recommendation = rec)
+        val (root, params) = overlayFactory.offer(
+            ::onChoice,
+            reasons,
+            intensityOverride = effectiveIntensity,
+            recommendation = rec,
+            showLateWakeOption = showLateWake
+        )
         try {
             wm.addView(root, params); overlay = root; offerFromJev = isJev
             displayedPackage = JevObservationHub.foregroundPackage.takeIf { SystemClock.elapsedRealtime() - JevObservationHub.checkedAt in 0..4000 }
@@ -3627,7 +3755,11 @@ class CoachingMonitorService : Service() {
                         }
                         val locked = com.example.itv.infrastructure.observation.accessibility.WritingGuardService.lockScreen()
                         if (!locked) {
-                            android.widget.Toast.makeText(applicationContext, "엎어둠 감지! 전원 버튼을 눌러 화면을 꺼주세요.", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(
+                            applicationContext,
+                            com.example.itv.presentation.components.ItvFeedbackCopy.FACEDOWN_DETECTED_LOCK_FALLBACK,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                         }
                     }
                 }
@@ -3644,7 +3776,11 @@ class CoachingMonitorService : Service() {
                     recommendation = rec,
                     tone = coachingSettings.tone,
                     intensity = effectiveIntensity,
-                    requiredRestSeconds = TestCoachingPolicy.calculateRestMs(isJev, usageClock.usedMs) / 1000L,
+                    showLateWakeOption = showLateWake,
+                    requiredRestSeconds = selectedDurationOption.durationSeconds(testMode()),
+                    defaultDurationOption = selectedDurationOption,
+                    durationRecommendations = currentDurationOptions,
+                    useTestModeDurations = testMode(),
                     createdAtElapsedMs = SystemClock.elapsedRealtime(),
                 )
             )
@@ -3662,50 +3798,6 @@ class CoachingMonitorService : Service() {
             InterventionJournal.add(this, responseController.offerId ?: "-", "개입 표시 실패")
             removeOverlay(); clearNotificationOffer(); responseController.offered = true
             com.example.itv.composition.CoachingAccess.state(this, "표시 실패 · 앱 보안 설정/오버레이 권한 확인 후 감시를 다시 시작하세요")
-        }
-    }
-    private fun canShowJevFeedback(): Boolean {
-        if (!JevFeature.available() || !jev.store.settings.value.collectionConsent ||
-            overlay != null || completionView != null || missionController.state.id != null || reactionInProgress || retryPending ||
-            !unlocked() || !Settings.canDrawOverlays(this)) return false
-        val reason = WritingGuard.blockReason()
-        return reason == null || (WritingGuard.connected &&
-            SystemClock.elapsedRealtime() - WritingGuard.checkedAt <= 3000L &&
-            reason == "ITV 내부 화면 · 구조 탐색 생략 / 개입 보류")
-    }
-    private fun dismissJevFeedback() {
-        feedbackView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-        feedbackView = null
-    }
-    private fun maybeShowJevFeedback() {
-        if (feedbackView != null || feedbackQueryPending || feedbackSaving || !canShowJevFeedback()) return
-        val now = SystemClock.elapsedRealtime()
-        if (lastFeedbackQueryElapsed > 0L && now - lastFeedbackQueryElapsed < 15_000L) return
-        lastFeedbackQueryElapsed = now
-        feedbackQueryPending = true
-        jevUiScope.launch {
-            try {
-                val trial = withContext(Dispatchers.IO) { jev.store.dao.nextFeedback() } ?: return@launch
-                if (!canShowJevFeedback() || feedbackView != null) return@launch
-                val (view, params) = overlayFactory.feedback { score ->
-                    dismissJevFeedback()
-                    feedbackSaving = true
-                    jevUiScope.launch {
-                        try { jev.repository.feedback(trial.id, score) }
-                        catch (_: Exception) { jev.store.notice.value = "평가 저장 실패 · Jev 기록 화면에서 다시 제출해 주세요." }
-                        finally { feedbackSaving = false }
-                    }
-                }
-                try {
-                    wm.addView(view, params); feedbackView = view
-                    withContext(Dispatchers.IO) {
-                        jev.store.db.withTransaction {
-                            val latest = jev.store.dao.trial(trial.id)
-                            latest?.let { jev.store.dao.saveTrial(it.copy(feedbackPrompted = true)) }
-                        }
-                    }
-                } catch (_: Exception) { dismissJevFeedback() }
-            } finally { feedbackQueryPending = false }
         }
     }
     private fun detachOverlayViewsForNotificationChoice() {
@@ -3743,7 +3835,6 @@ class CoachingMonitorService : Service() {
         puppyInteracting = false
         val previousOverlay = overlay
         overlay = null;displayedPackage=null;retryVisible=false;reactionInProgress=false;isRestMissionFailure=false;offerIsPreIntervention=false;offerIsFriendKnock=false;activeFriendKnockSenderName=null;offerFromJev=false
-        lastFeedbackQueryElapsed = 0L
         previousOverlay?.let { overlayFactory.removeControls(it); try { wm.removeView(it) } catch (_: Exception) {} }
         if (!notificationChoiceSheetOpen && (previousOverlay != null || preserveForAppSwitch)) {
             clearNotificationOffer()
@@ -3783,12 +3874,16 @@ class CoachingMonitorService : Service() {
         isRetry: Boolean = false,
         isPreIntervention: Boolean = false,
         isBedtimeCare: Boolean = false,
+        showLateWakeOption: Boolean = false,
         bedtimePassedMinutes: Int? = null,
         continuousMinutes: Double? = null,
         jevProbabilityDiff: Double? = null,
         remainingRestSeconds: Long? = null,
         prepareSeconds: Long = 10L,
         requiredRestSeconds: Long = 30L,
+        defaultDurationOption: com.example.itv.domain.coaching.RestDurationOption = com.example.itv.domain.coaching.RestDurationOption.QUICK_30S,
+        durationRecommendations: Map<com.example.itv.domain.coaching.RestDurationOption, com.example.itv.domain.coaching.RestRecommendation> = emptyMap(),
+        useTestModeDurations: Boolean = false,
         customTitleOverride: String? = null,
         customBodyOverride: String? = null,
     ) {
@@ -3830,12 +3925,16 @@ class CoachingMonitorService : Service() {
             isRetry = isRetry,
             isPreIntervention = isPreIntervention,
             isBedtimeCare = isBedtimeCare,
+            showLateWakeOption = showLateWakeOption,
             bedtimePassedMinutes = bedtimePassedMinutes,
             continuousMinutes = continuousMinutes,
             jevProbabilityDiff = jevProbabilityDiff,
             remainingRestSeconds = remainingRestSeconds,
             prepareSeconds = prepareSeconds,
             requiredRestSeconds = requiredRestSeconds,
+            defaultDurationOption = defaultDurationOption,
+            durationRecommendations = durationRecommendations,
+            useTestModeDurations = useTestModeDurations,
             createdAtElapsedMs = SystemClock.elapsedRealtime(),
         )
         activeNotificationOfferId = offerId
@@ -3950,6 +4049,9 @@ class CoachingMonitorService : Service() {
         if (com.example.itv.presentation.coaching.LongformDiagnosticHud.isShowing) {
             com.example.itv.presentation.coaching.LongformDiagnosticHud.setSleepingState(false)
         }
+        if (com.example.itv.presentation.coaching.MiniMungOverlay.isShowing) {
+            com.example.itv.presentation.coaching.MiniMungOverlay.setSleepingState(false)
+        }
         when (outcome) {
             com.example.itv.domain.sleep.BedtimeChoiceOutcome.SNOOZE_WARM_FILTER -> {
                 bedtimeSnoozeTracker.startSnooze(
@@ -3976,6 +4078,15 @@ class CoachingMonitorService : Service() {
                 }
                 InterventionJournal.add(this, offerId, "취침 10분 미루기 시작 (흑백 모드)")
                 com.example.itv.composition.CoachingAccess.state(this, "취침 10분 미루기 · 흑백 모드 켜짐")
+            }
+            com.example.itv.domain.sleep.BedtimeChoiceOutcome.LATE_WAKE_TOMORROW_DEFER -> {
+                bedtimeSnoozeTracker.reset()
+                if (isJevOffer && JevFeature.available()) {
+                    if (jevApproved && jev.hasActiveOffer()) jev.respond("LATER")
+                    jev.suppressCurrentSession("BEDTIME_CARE_LATE_WAKE")
+                }
+                InterventionJournal.add(this, offerId, "내일 늦게 기상 약속 · 오늘 밤 취침 개입 미루기 (일반 코칭 유지)")
+                com.example.itv.composition.CoachingAccess.state(this, "내일 늦게 기상 반영 · 오늘 밤 취침 케어만 미뤘어요")
             }
             else -> {
                 bedtimeSnoozeTracker.reset()
@@ -4011,8 +4122,18 @@ class CoachingMonitorService : Service() {
         )
     }
 
-    private fun handleNotificationChoice(offerId: String?, choice: String) {
+    private fun handleNotificationChoice(
+        offerId: String?,
+        choice: String,
+        durationOption: com.example.itv.domain.coaching.RestDurationOption? = null,
+    ) {
         notificationChoiceSheetOpen = false
+        if (durationOption != null) {
+            selectedDurationOption = durationOption
+            currentDurationOptions[durationOption]?.let { chosenRec ->
+                currentRecommendation = chosenRec
+            }
+        }
         if (notificationOfferIsBedtimeCare) {
             val resolvedId = offerId ?: activeNotificationOfferId ?: responseController.offerId ?: java.util.UUID.randomUUID().toString().take(8)
             val wasJev = offerFromJev && JevFeature.available() && jev.hasActiveOffer()
@@ -4054,6 +4175,25 @@ class CoachingMonitorService : Service() {
                     com.example.itv.composition.CoachingAccess.state(this, "취침 케어 알림 · $choice 선택")
                 }
             }
+            return
+        }
+
+        if (choice == CoachingOverlayFactory.LATE_WAKE_TOMORROW_CHOICE) {
+            val resolvedId = offerId ?: activeNotificationOfferId ?: responseController.offerId ?: java.util.UUID.randomUUID().toString().take(8)
+            val wasJev = offerFromJev && JevFeature.available() && jev.hasActiveOffer()
+            handler.removeCallbacks(offerTimeout)
+            if (wasJev) jev.respond("LATER")
+            offerIsPreIntervention = false
+            offerIsFriendKnock = false
+            responseController.offered = false
+            responseController.offerId = null
+            responseController.retryAt = null
+            activeMissionIntensity = null
+            currentRecommendation = null
+            missionController.state.clear()
+            clearNotificationOffer()
+            InterventionJournal.add(this, resolvedId, "알림 코칭 · 내일 늦게 일어나요 선택 (취침 기준 조정 창 열림)")
+            com.example.itv.composition.CoachingAccess.state(this, "오늘 밤 취침 기준 조정 중")
             return
         }
 
@@ -4132,7 +4272,7 @@ class CoachingMonitorService : Service() {
         friendKnockAuthListener = null
         com.example.itv.infrastructure.social.FriendActivityPresenceCoordinator.resetInMemory()
         if (JevFeature.available()) jev.stop()
-        dismissJevFeedback(); jevUiScope.cancel()
+        jevUiScope.cancel()
         missionController.stop()
         dismissCompletion()
         ReelsProbe.onTransition = null

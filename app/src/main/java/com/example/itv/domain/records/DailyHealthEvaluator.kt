@@ -82,7 +82,13 @@ internal data class DailyHealthContext(
 
     // 5. Intervention dismiss penalty beyond daily free quota
     val dismissPenaltyPoints: Int = 0,
-    val penalizedDismissCount: Int = 0
+    val penalizedDismissCount: Int = 0,
+
+    // 6. Phase 1 flexible bedtime & post-hoc verification context (A/B/C/D)
+    val tonightOverrideSource: com.example.itv.domain.sleep.TonightOverrideSource? = null,
+    val tonightOverrideKind: com.example.itv.domain.sleep.TonightOverrideKind? = null,
+    val tonightOverrideShiftMinutes: Int = 0,
+    val isIrregularBedtimePattern: Boolean = false
 )
 
 internal data class DailyHealthAssessment(
@@ -158,13 +164,18 @@ internal object DailyHealthEvaluator {
             if (ctx.isAllNighter && ctx.bedtimeMinute == null && ctx.sleepDurationMinutes == null) {
                 sleepScore = 0
                 severeTriggers++
-                cautions += "밤샘으로 수면 기록이 없어 수면 점수가 0점 처리됐어요"
+                if (ctx.tonightOverrideSource == com.example.itv.domain.sleep.TonightOverrideSource.INTERVENTION_PROMISE) {
+                    cautions += "내일 늦게 일어난다고 취침 개입을 미뤘지만 밤샘으로 수면 기록이 없어 0점 처리됐어요"
+                } else {
+                    cautions += "밤샘으로 수면 기록이 없어 수면 점수가 0점 처리됐어요"
+                }
                 sleepSummary = "밤샘 (수면 없음 · 0점)"
             } else {
             val summaryParts = mutableListOf<String>()
 
             // 1-A. Bedtime rhythm consistency (취침 탭 평소 추정 취침 + 권장 취침 + 목표 취침 fallback)
             val bedMin = ctx.bedtimeMinute
+            var fairnessEvaluatedInBedtime = false
             if (bedMin != null) {
                 val refMin = ctx.baselineBedtimeMinute ?: ctx.goalBedtimeMinute ?: ctx.recommendedBedtimeMinute
                 if (refMin != null) {
@@ -186,6 +197,16 @@ internal object DailyHealthEvaluator {
                     }
                     val tightAllowed = if (ctx.isRestDay) 25 else 15
                     val metRecommendedBedtime = recDelayMin != null && recDelayMin <= tightAllowed
+                    val hasBedtimeDelayPenalty = delayMin > tightAllowed && !metRecommendedBedtime
+
+                    val fairness = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.evaluateLateBedtimeFairness(
+                        overrideSource = ctx.tonightOverrideSource,
+                        sleepDurationMinutes = ctx.sleepDurationMinutes,
+                        isAllNighter = ctx.isAllNighter,
+                        isIrregularBedtimePattern = ctx.isIrregularBedtimePattern,
+                        hasBedtimeDelayPenalty = hasBedtimeDelayPenalty
+                    )
+                    fairnessEvaluatedInBedtime = true
 
                     when {
                         delayMin <= tightAllowed -> {
@@ -204,6 +225,21 @@ internal object DailyHealthEvaluator {
                             sleepScore += 6
                             praises += "권장 취침 시간대($recDisplayText) 안에 잘 잠들었어요"
                             summaryParts += "취침 ${formatMinute(bedMin)}"
+                        }
+                        fairness.waiveDelayPenalty -> {
+                            fairness.praiseText?.let { praises += it }
+                            val tag = fairness.summaryTag ?: "수면 충족"
+                            summaryParts += "취침 ${formatMinute(bedMin)} ($tag)"
+                        }
+                        fairness.softenHalfPenalty -> {
+                            val rawPenalty = when {
+                                delayMin <= tightAllowed + 20 -> 4
+                                delayMin <= 60 -> 10
+                                delayMin <= 95 -> 22
+                                else -> 34
+                            }
+                            sleepScore -= (rawPenalty / 2)
+                            summaryParts += "취침 +${delayMin}분 (${fairness.summaryTag ?: "완화"})"
                         }
                         delayMin <= tightAllowed + 20 -> {
                             sleepScore -= 4
@@ -227,8 +263,32 @@ internal object DailyHealthEvaluator {
                             summaryParts += "취침 심하게 밀림"
                         }
                     }
+
+                    // A안 사후 악용 검증: "내일 늦게 일어나요" 약속을 했으나 실제로는 수면이 부족한 경우 추가 책임 감점
+                    if (fairness.abusePenaltyPoints > 0) {
+                        sleepScore -= fairness.abusePenaltyPoints
+                        fairness.cautionText?.let { cautions += it }
+                        fairness.summaryTag?.let { summaryParts += it }
+                    }
                 } else {
                     summaryParts += "취침 ${formatMinute(bedMin)} (기준 수집 중)"
+                }
+            }
+
+            if (!fairnessEvaluatedInBedtime &&
+                ctx.tonightOverrideSource == com.example.itv.domain.sleep.TonightOverrideSource.INTERVENTION_PROMISE
+            ) {
+                val fairness = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.evaluateLateBedtimeFairness(
+                    overrideSource = ctx.tonightOverrideSource,
+                    sleepDurationMinutes = ctx.sleepDurationMinutes,
+                    isAllNighter = ctx.isAllNighter,
+                    isIrregularBedtimePattern = ctx.isIrregularBedtimePattern,
+                    hasBedtimeDelayPenalty = false
+                )
+                if (fairness.abusePenaltyPoints > 0) {
+                    sleepScore -= fairness.abusePenaltyPoints
+                    fairness.cautionText?.let { cautions += it }
+                    fairness.summaryTag?.let { summaryParts += it }
                 }
             }
 

@@ -363,7 +363,7 @@ internal object FriendStreakRepository {
             val (pairId, _, _) = FriendStreakPolicy.buildPair(uid, targetUid)
             val existingFriendship = firestore.collection(COL_FRIENDSHIPS).document(pairId).get().awaitTask()
             if (existingFriendship.exists()) {
-                return@withContext Result.failure(IllegalStateException("이미 함께 스트릭을 진행 중인 친구예요!"))
+                return@withContext Result.failure(IllegalStateException("이미 함께 스트릭을 이어가고 있는 친구예요"))
             }
 
             // 친구 수 상한 확인
@@ -383,7 +383,7 @@ internal object FriendStreakRepository {
             if (reverseReq != null && reverseReq.status == FriendRequestStatus.PENDING) {
                 acceptFriendRequestInternal(uid = uid, myDisplayName = resolveDisplayName(currentUser), request = reverseReq)
                 refreshDashboardSilent(uid)
-                return@withContext Result.success("${reverseReq.fromName}님이 보낸 요청을 수락해 바로 친구가 되었어요! 🎉")
+                return@withContext Result.success("${reverseReq.fromName}님이 보낸 요청을 수락해 바로 친구가 됐어요")
             }
 
             // 대상 공개 프로필 조회
@@ -433,7 +433,7 @@ internal object FriendStreakRepository {
             }
 
             refreshDashboardSilent(uid)
-            Result.success("${targetProfile.displayName}님에게 친구 요청을 보냈어요!")
+            Result.success("${targetProfile.displayName}님에게 친구 요청을 보냈어요")
         } catch (err: Exception) {
             Log.w(TAG, "sendFriendRequestByCode failed: ${err.message}")
             Result.failure(IllegalStateException(friendlyFirestoreError(err)))
@@ -465,7 +465,7 @@ internal object FriendStreakRepository {
 
             acceptFriendRequestInternal(uid, resolveDisplayName(currentUser), request)
             refreshDashboardSilent(uid)
-            Result.success("${request.fromName}님과 함께 스트릭을 시작했어요! 🔥")
+            Result.success("${request.fromName}님과 함께 스트릭을 시작했어요")
         } catch (err: Exception) {
             Log.w(TAG, "acceptFriendRequest failed: ${err.message}")
             Result.failure(IllegalStateException(friendlyFirestoreError(err)))
@@ -588,11 +588,11 @@ internal object FriendStreakRepository {
             }.awaitTask()
 
             if (alreadySent) {
-                return@withContext Result.failure(IllegalStateException("오늘은 이미 응원을 보냈어요! 내일 다시 응원해 보세요."))
+                return@withContext Result.failure(IllegalStateException("오늘은 이미 응원을 보냈어요. 내일 다시 응원해 보세요"))
             }
 
             refreshDashboardSilent(uid)
-            Result.success("친구에게 응원을 보냈어요! 💌")
+            Result.success("친구에게 따뜻한 응원을 보냈어요")
         } catch (err: Exception) {
             Log.w(TAG, "sendNudge failed: ${err.message}")
             Result.failure(IllegalStateException(friendlyFirestoreError(err)))
@@ -634,7 +634,7 @@ internal object FriendStreakRepository {
                         myActivityPresence = null
                     )
                 }
-                Result.success("사용 카테고리 공유를 껐어요. 내 활동 상태가 즉시 삭제되었어요.")
+                Result.success("사용 카테고리 공유를 껐어요. 내 활동 상태를 바로 지웠어요")
             } else if (!hasFriends) {
                 _state.update {
                     it.copy(
@@ -642,7 +642,7 @@ internal object FriendStreakRepository {
                         myActivityPresence = null
                     )
                 }
-                Result.success("사용 카테고리 공유를 켰어요. 친구가 생기면 현재 활동 카테고리가 자동으로 공유돼요.")
+                Result.success("사용 카테고리 공유를 켰어요. 친구가 생기면 현재 활동이 자동으로 공유돼요")
             } else {
                 val nowMs = System.currentTimeMillis()
                 val expiresAtMs = nowMs + FriendStreakPolicy.ACTIVITY_PRESENCE_TTL_MS
@@ -654,7 +654,7 @@ internal object FriendStreakRepository {
                     nowWallMs = nowMs
                 )
                 FriendActivityPresenceCoordinator.seedPublishedPresence(published)
-                Result.success("사용 카테고리 공유를 켰어요. 친구에게 현재 활동 카테고리가 표시돼요.")
+                Result.success("사용 카테고리 공유를 켰어요. 친구에게 현재 활동이 표시돼요")
             }
         } catch (err: Exception) {
             Log.w(TAG, "setActivitySharingEnabled($enabled) failed: ${err.message}")
@@ -753,9 +753,9 @@ internal object FriendStreakRepository {
             cur.copy(friends = FriendStreakPolicy.sortFriendViewItems(updatedList))
         }
         if (nextFavorite) {
-            Result.success("${friendName}님을 즐겨찾기에 추가했어요 ⭐")
+            Result.success("${friendName}님을 즐겨찾기에 담아뒀어요")
         } else {
-            Result.success("${friendName}님을 즐겨찾기에서 해제했어요.")
+            Result.success("${friendName}님을 즐겨찾기에서 뺐어요")
         }
     }
 
@@ -771,9 +771,9 @@ internal object FriendStreakRepository {
         _state.update { it.copy(isFriendKnockReceiveEnabled = enabled) }
         CoachingMonitorService.refreshFriendKnockListener()
         if (enabled) {
-            Result.success("친구 '똑똑' 알림 받기를 켰어요. 친구가 똑똑하면 개입 가능할 때 부드럽게 알려줘요.")
+            Result.success("친구 '똑똑' 알림 받기를 켰어요. 친구가 똑똑하면 부드럽게 알려드릴게요")
         } else {
-            Result.success("친구 '똑똑' 알림 받기를 껐어요. 친구가 보낸 똑똑이 화면에 뜨지 않아요.")
+            Result.success("친구 '똑똑' 알림 받기를 껐어요. 친구가 보낸 똑똑이 화면에 뜨지 않아요")
         }
     }
 
@@ -864,7 +864,7 @@ internal object FriendStreakRepository {
                     }
                 )
             }
-            Result.success("${friendName}님에게 똑똑! 사전 개입을 보냈어요 👋")
+            Result.success("${friendName}님에게 똑똑 노크를 보냈어요")
         } catch (err: Exception) {
             Log.w(TAG, "sendFriendKnock failed: ${err.message}")
             Result.failure(IllegalStateException(friendlyFirestoreError(err)))

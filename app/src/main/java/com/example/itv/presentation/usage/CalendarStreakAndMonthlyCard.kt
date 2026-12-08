@@ -411,13 +411,22 @@ private fun flameStageVisual(stage: StreakFlameStage, isDark: Boolean, fallbackT
         )
     }
 
-private fun formatMilestoneRewardSummary(spec: StreakMilestoneSpec): String {
-    val chewText = if (spec.bonusShields > 0) " · 강아지 껌 +${spec.bonusShields}" else ""
-    val inkText = StampInkStylePolicy.unlockedForMilestone(spec.requiredDays)
-        ?.let { " · ${it.emoji} ${it.title}" }
-        .orEmpty()
-    return "+${spec.rewardExp} EXP · +${spec.rewardPoints} P$chewText$inkText"
+private fun formatMilestoneRewardLines(spec: StreakMilestoneSpec): List<String> = buildList {
+    val coreParts = buildList {
+        add("+${spec.rewardExp} EXP")
+        add("+${spec.rewardPoints} P")
+        if (spec.bonusShields > 0) add("껌 +${spec.bonusShields}")
+    }
+    add(coreParts.joinToString(" · "))
+    StampInkStylePolicy.unlockedForMilestone(spec.requiredDays)?.let { ink ->
+        add("${ink.emoji} ${ink.title}")
+    }
 }
+
+private fun formatMilestoneRewardSummary(
+    spec: StreakMilestoneSpec,
+    multiline: Boolean = false
+): String = formatMilestoneRewardLines(spec).joinToString(if (multiline) "\n" else " · ")
 
 /**
  * 캘린더 바로 위에 표시되는 한 줄 컴팩트 연속 스트릭 바 (0fps 정적 렌더링).
@@ -774,12 +783,21 @@ internal fun HealthStampStreakCard(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(9.dp))
                                     .clickable {
-                                        val statusLabel = if (isClaimed) "달성 완료" else "아침 스탬프 시 자동 지급"
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            "${spec.badgeEmoji} ${spec.requiredDays}일 · ${spec.title} ($statusLabel: ${formatMilestoneRewardSummary(spec)})",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
+                                        val titleLine = if (isClaimed) {
+                                            "${spec.title}! (달성)"
+                                        } else {
+                                            "${spec.title}!"
+                                        }
+                                        val rewardBody = formatMilestoneRewardSummary(spec, multiline = true)
+                                        com.example.itv.presentation.components.ItvToast.show(
+                                            context = context,
+                                            message = "$titleLine\n$rewardBody",
+                                            tone = if (isClaimed) {
+                                                com.example.itv.presentation.components.ItvToastTone.SUCCESS
+                                            } else {
+                                                com.example.itv.presentation.components.ItvToastTone.INFO
+                                            }
+                                        )
                                     }
                             ) {
                                 Column(
@@ -810,13 +828,14 @@ internal fun HealthStampStreakCard(
 
                     Text(
                         text = if (nextMilestoneSpec != null) {
-                            "다음 보상(${nextMilestoneSpec.requiredDays}일 · ${nextMilestoneSpec.title}): 아침 스탬프 시 ${formatMilestoneRewardSummary(nextMilestoneSpec)} 자동 지급"
+                            "${nextMilestoneSpec.requiredDays}일 · ${nextMilestoneSpec.title}!\n${formatMilestoneRewardSummary(nextMilestoneSpec, multiline = true)}"
                         } else {
-                            "🏆 모든 스트릭 마일스톤 달성 완료! 매일 아침 스탬프 연속 보너스가 계속 지급돼요"
+                            "🏆 모든 스트릭 마일스톤 달성 완료!\n매일 아침 연속 보너스가 지급돼요"
                         },
                         fontSize = 10.6.sp,
+                        lineHeight = 15.sp,
                         color = subInk,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -937,54 +956,42 @@ internal fun StreakMilestoneCelebrationDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
                     shape = CircleShape,
                     color = visual.circleBg,
                     border = BorderStroke(2.dp, visual.circleBorder),
-                    modifier = Modifier.size(64.dp)
+                    modifier = Modifier.size(54.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(text = topMilestone.badgeEmoji, fontSize = 30.sp)
+                        Text(text = topMilestone.badgeEmoji, fontSize = 26.sp)
                     }
                 }
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = visual.badgeBg
                     ) {
                         Text(
-                            text = "🔥 ${grant.resultingStreak}일 연속 건강 스트릭 달성!",
-                            fontSize = 11.5.sp,
+                            text = "🔥 ${grant.resultingStreak}일 연속 스트릭",
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = visual.badgeText,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                         )
                     }
                     Text(
-                        text = topMilestone.title,
+                        text = "${topMilestone.title}!",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
                         color = textInk,
-                        textAlign = TextAlign.Center
-                    )
-                    val subtitle = if (grant.unlockedMilestones.size > 1) {
-                        val daysLabel = grant.unlockedMilestones.joinToString(" · ") { "${it.requiredDays}일" }
-                        "$daysLabel 마일스톤 보상이 자동으로 지급되었어요!"
-                    } else {
-                        "${topMilestone.requiredDays}일 연속 달성 보상이 자동으로 지급되었어요!"
-                    }
-                    Text(
-                        text = subtitle,
-                        fontSize = 12.5.sp,
-                        color = subInk,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -1001,13 +1008,13 @@ internal fun StreakMilestoneCelebrationDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             DailyHealthStampBadge(
                                 tier = DailyHealthTier.GOLD,
-                                size = 44.dp,
+                                size = 40.dp,
                                 inkStyleOverride = featuredInkStyle
                             )
                             Column(
@@ -1015,7 +1022,7 @@ internal fun StreakMilestoneCelebrationDialog(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "🎨 스트릭 전용 도장 테두리 해금!",
+                                    text = "🎨 도장 테두리 해금",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = inkAccent
@@ -1029,11 +1036,6 @@ internal fun StreakMilestoneCelebrationDialog(
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = textInk
-                                )
-                                Text(
-                                    text = "캘린더 상단 '테두리'에서 바로 적용해 보세요!",
-                                    fontSize = 10.5.sp,
-                                    color = subInk
                                 )
                             }
                         }

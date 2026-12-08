@@ -15,12 +15,13 @@ internal class TestMissionController(private val journal: CoachingJournal,
         continuousUsedMs: Long = 0L,
         customRestMs: Long? = null,
         rewardEligible: Boolean = true,
-        deferStartTimeout: Boolean = false
+        deferStartTimeout: Boolean = false,
+        durationOption: RestDurationOption = RestDurationOption.QUICK_30S
     ) {
         val startMs = TestCoachingPolicy.missionStartMs(isJev)
         val restMs = customRestMs ?: TestCoachingPolicy.calculateRestMs(isJev, continuousUsedMs)
         journal.structured(id,"MISSION_REQUESTED")
-        state.begin(id, now, startMs, restMs, requireFacedown, isStrong, rewardEligible); history.begin(id)
+        state.begin(id, now, startMs, restMs, requireFacedown, isStrong, rewardEligible, durationOption); history.begin(id)
         scheduler.cancelStartTimeout()
         if (!deferStartTimeout) {
             scheduler.scheduleStartTimeout(startMs)
@@ -28,6 +29,12 @@ internal class TestMissionController(private val journal: CoachingJournal,
         val typeDesc = if (requireFacedown) "스마트폰 바닥에 엎어두기" else "화면을 연속 ${restMs / 1000L}초 끄기"
         val rewardSuffix = if (rewardEligible) "" else " · 미션 미수락(보상 미지급)"
         journal.add(id, "휴식 미션 시작 · $typeDesc (${restMs / 1000L}초)$rewardSuffix")
+    }
+    fun updateSelectedDuration(option: RestDurationOption, customRestMs: Long) {
+        val id = state.id ?: return
+        if (state.started || state.pending) return
+        state.updateDuration(option, customRestMs)
+        journal.add(id, "휴식 시간 변경 · ${option.label} (${customRestMs / 1000L}초)")
     }
     fun refreshStartDeadline(now: Long, isJev: Boolean = false) {
         if (state.id == null || state.started || state.pending) return

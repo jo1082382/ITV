@@ -100,28 +100,32 @@ internal fun SleepConfirmationPanel(date:LocalDate, zone:ZoneId, candidates:List
             }
             if(editing) {
                 com.example.itv.presentation.components.PauseSeasonalMotionWhileActive()
-                AlertDialog(onDismissRequest={if(!state.loading) editing=false},
-                containerColor=RecordContentGreen,
-                titleContentColor=if (isDark) Color(0xFF85E3B3) else Color(0xFF1B4332),
-                textContentColor=if (isDark) Color(0xFFE2EBE4) else Color(0xFF243025),
-                title={Text("주 수면 직접 입력")},
-                text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    SleepDateTimePicker("시작",start) {start=it}
-                    SleepDateTimePicker("종료",end) {end=it}
-                    inputError?.let {Text(it,color=MaterialTheme.colorScheme.error)}
-                    state.error?.let {Text(it,color=MaterialTheme.colorScheme.error)}
-                }},
-                confirmButton={TextButton(enabled=!state.loading,onClick={try {
-                    fun millis(local:LocalDateTime):Long {
-                        val offsets=zone.rules.getValidOffsets(local)
-                        require(offsets.size==1) {"이 시간대에서 유효한 시각을 선택해 주세요."}
-                        return local.atOffset(offsets.single()).toInstant().toEpochMilli()
+                com.example.itv.presentation.components.ItvTactileConfirmDialog(
+                    onDismiss = { if (!state.loading) editing = false },
+                    title = "주 수면 직접 입력",
+                    confirmLabel = "저장",
+                    dismissLabel = "취소",
+                    confirmEnabled = !state.loading,
+                    onConfirm = {
+                        try {
+                            fun millis(local: LocalDateTime): Long {
+                                val offsets = zone.rules.getValidOffsets(local)
+                                require(offsets.size == 1) { "이 시간대에서 유효한 시각을 선택해 주세요." }
+                                return local.atOffset(offsets.single()).toInstant().toEpochMilli()
+                            }
+                            val a = millis(start); val b = millis(end)
+                            SleepConfirmationPolicy.validate(SleepConfirmation(date.toString(), zone.id, "SLEEP", a, b, "MANUAL", 0), System.currentTimeMillis())
+                            submit(a, b, "MANUAL")
+                        } catch (e: Exception) {
+                            inputError = e.message ?: "날짜와 시간을 확인해 주세요."
+                        }
                     }
-                    val a=millis(start); val b=millis(end)
-                    SleepConfirmationPolicy.validate(SleepConfirmation(date.toString(),zone.id,"SLEEP",a,b,"MANUAL",0),System.currentTimeMillis())
-                    submit(a,b,"MANUAL")
-                } catch(e:Exception) {inputError=e.message ?: "날짜와 시간을 확인해 주세요."}}) {Text("저장")}},
-                dismissButton={TextButton(enabled=!state.loading,onClick={editing=false}) {Text("취소")}})
+                ) {
+                    SleepDateTimePicker("시작", start) { start = it }
+                    SleepDateTimePicker("종료", end) { end = it }
+                    inputError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
             }
         }
     }

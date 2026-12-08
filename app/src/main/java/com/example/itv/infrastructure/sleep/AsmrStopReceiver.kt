@@ -15,7 +15,11 @@ class AsmrStopReceiver : BroadcastReceiver() {
         val player = AsmrAudioPlayer.getInstance(context)
         if (player.isPlaying()) {
             player.stop()
-            Toast.makeText(context, "수면 사운드를 종료했습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                com.example.itv.presentation.components.ItvFeedbackCopy.SLEEP_SOUND_STOPPED,
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 }

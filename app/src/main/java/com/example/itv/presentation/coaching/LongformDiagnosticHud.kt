@@ -52,12 +52,12 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * YouTube, Instagram 및 휴대폰의 모든 앱 화면 위에서 실시간 감지 상태
- * (앱 카테고리 확정, 게임/영상/음성 오디오 파이프라인, 앱 내 세부 화면, 시청/체류 시간, 세션 카테고리별 누적 시간)를
- * 확인할 수 있는 드래그 가능한 플로팅 HUD 위젯.
+ * 테스트 탭(JevTestActivity) 전용 진단 플로팅 HUD 위젯.
  *
- * - 기본 상태: 우리 앱(ITV) 아이콘 모양의 작은 플로팅 버튼으로 떠 있어 화면을 가리지 않음
- * - 아이콘 터치 시: 상세 분석 HUD 카드로 즉시 펼쳐짐 (다시 터치하거나 '작게' 버튼을 누르면 아이콘으로 축소)
+ * YouTube, Instagram 및 휴대폰의 모든 앱 화면 위에서 실시간 감지 상태
+ * (앱 카테고리 확정, 게임/영상/음성 오디오 파이프라인, 앱 내 세부 화면, 시청/체류 시간,
+ * 세션 카테고리별 누적 시간, 개입 가능/대기/불가 3색 상태, Jev 확률 vs 기준 확률 차이)를 확인합니다.
+ * (일반 사용자용 플로팅 동반자는 [MiniMungOverlay]를 사용합니다.)
  */
 @SuppressLint("StaticFieldLeak")
 object LongformDiagnosticHud {
@@ -229,9 +229,9 @@ object LongformDiagnosticHud {
         val overlayOk = isOverlayPermissionGranted(context)
         val accessOk = isAccessibilityPermissionGranted(context)
         return when {
-            !overlayOk && !accessOk -> "접근성 서비스와 다른 앱 위에 표시 권한을 모두 켜야 HUD를 사용할 수 있습니다."
-            !accessOk -> "접근성 서비스 권한을 켜야 HUD를 사용할 수 있습니다."
-            !overlayOk -> "다른 앱 위에 표시 권한을 켜야 HUD를 사용할 수 있습니다."
+            !overlayOk && !accessOk -> "접근성과 다른 앱 위에 표시 권한을 모두 켜야 HUD를 쓸 수 있어요"
+            !accessOk -> "접근성 권한을 켜야 HUD를 쓸 수 있어요"
+            !overlayOk -> "다른 앱 위에 표시 권한을 켜야 HUD를 쓸 수 있어요"
             else -> ""
         }
     }
@@ -251,6 +251,10 @@ object LongformDiagnosticHud {
             return false
         }
         if (isShowing) return true
+        // 사용자용 미니 멍 오버레이가 떠 있다면 겹치지 않게 정리
+        if (MiniMungOverlay.isShowing) {
+            MiniMungOverlay.hide()
+        }
 
         val appCtx = context.applicationContext
         val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
@@ -293,7 +297,6 @@ object LongformDiagnosticHud {
         }.getOrNull()
         defaultAppIconDrawable = appIconDrawable
 
-        // 1-1. 앱 아이콘 뷰: 원형으로 클리핑하여 테두리 밖으로 번지지 않도록 함
         val iconImage = ImageView(appCtx).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -322,7 +325,6 @@ object LongformDiagnosticHud {
         collapsedIconImageView = iconImage
         iconBox.addView(iconImage)
 
-        // 1-2. 최상단 외곽 테두리 링: 아이콘 배경 위(최상단)에 배치하여 배경에 묻히거나 끊기지 않고 선명한 원형 유지
         val borderRingBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.TRANSPARENT)
@@ -342,7 +344,6 @@ object LongformDiagnosticHud {
         }
         iconBox.addView(borderRingView)
 
-        // 1-3. 우하단 상태 인디케이터 점
         val statusDotBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(if (isSleeping) Color.parseColor("#B197FC") else Color.parseColor("#48C774"))
@@ -364,7 +365,7 @@ object LongformDiagnosticHud {
         collapsedView = iconBox
 
         // =========================================================================
-        // 2. 펼침(상세 HUD) 모드 뷰: 카테고리·화면·오디오 확정 근거 및 개입 환경 표시
+        // 2. 펼침(상세 진단 HUD) 모드 뷰: 카테고리·화면·오디오 확정 근거 및 Jev 확률 표시
         // =========================================================================
         val card = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
@@ -379,7 +380,6 @@ object LongformDiagnosticHud {
             visibility = View.GONE
         }
 
-        // 2-1. 헤더: 미니 앱 아이콘 + 앱/모드 뱃지 + [작게] 버튼 + [✕] 버튼
         val header = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -440,7 +440,6 @@ object LongformDiagnosticHud {
         header.addView(closeBtn)
         card.addView(header)
 
-        // 2-2. 영상 제목 / 확정된 활동 및 앱 내 화면
         titleText = TextView(appCtx).apply {
             textSize = 12.5f
             setTextColor(Color.WHITE)
@@ -451,7 +450,6 @@ object LongformDiagnosticHud {
         }
         card.addView(titleText)
 
-        // 2-3. 판별 근거 줄 (OS 카테고리 · 게임엔진 · 앱 내 Activity 화면 · 오디오 파이프라인)
         basisText = TextView(appCtx).apply {
             textSize = 10.5f
             setTextColor(Color.parseColor("#80CBC4"))
@@ -462,7 +460,6 @@ object LongformDiagnosticHud {
         }
         card.addView(basisText)
 
-        // 2-4. 타이머 & 오디오/입력 상태 텍스트
         timerText = TextView(appCtx).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#DDDDDD"))
@@ -473,7 +470,6 @@ object LongformDiagnosticHud {
         }
         card.addView(timerText)
 
-        // 2-5. 앱 카테고리별 누적 사용량 줄
         categoryUsageText = TextView(appCtx).apply {
             textSize = 10.5f
             setTextColor(Color.parseColor("#81D4FA"))
@@ -484,7 +480,6 @@ object LongformDiagnosticHud {
         }
         card.addView(categoryUsageText)
 
-        // 2-6. 세션 총 사용시간 (실제 물리 총 시간 + 3단계 가중치 환산 시간)
         totalUsageText = TextView(appCtx).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#FFD54F"))
@@ -495,7 +490,6 @@ object LongformDiagnosticHud {
         }
         card.addView(totalUsageText)
 
-        // 2-7. Jev 확률 vs 우리 앱 기준 확률 차이 및 5단계 표정 상태 줄
         jevProbText = TextView(appCtx).apply {
             textSize = 10.5f
             setTextColor(Color.parseColor("#B0BEC5"))
@@ -519,9 +513,6 @@ object LongformDiagnosticHud {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 기본적으로는 작은 아이콘 모드(isExpanded = false)로 시작
-        // FLAG_WATCH_OUTSIDE_TOUCH를 함께 설정하여, 접근성 이벤트를 전혀 발생시키지 않는
-        // OpenGL/Vulkan/Unity/Unreal 게임 캔버스 위를 터치할 때도 ACTION_OUTSIDE로 즉시 터치 여부를 감지(터치는 게임으로 100% 그대로 통과)
         isExpanded = false
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -539,7 +530,6 @@ object LongformDiagnosticHud {
         }
         layoutParams = params
 
-        // 드래그 이동 및 터치(작게 ↔ 크게 전환) 리스너
         val touchSlopPx = 8.dp()
         var initialX = 0
         var initialY = 0
@@ -551,15 +541,12 @@ object LongformDiagnosticHud {
             when (event.actionMasked) {
                 MotionEvent.ACTION_OUTSIDE -> {
                     val fg = JevObservationHub.foregroundPackage
-                    // ITV 앱 내부(홈 캘린더 스크롤 등)에서는 터치할 때마다 HUD 갱신/관측을 실행하지 않아 스크롤 끊김 원천 차단
                     if (fg.isNullOrBlank() || fg == appCtx.packageName) {
                         return@OnTouchListener false
                     }
-                    // 게임 등 외부 앱의 조작 타이머만 O(1)로 즉시 기록
                     GeneralAppTracker.onUserInteraction()
                     val now = SystemClock.elapsedRealtime()
                     val isGame = GeneralAppTracker.snapshot.value.category == InferredAppCategory.GAME
-                    // 게임이거나 HUD가 펼쳐진 상태에서 최소 500ms 간격으로만 즉시 관측·갱신 (유튜브/인스타 스크롤 중 프레임 스파이크 방지)
                     if ((isGame || isExpanded) && now - lastOutsideObserveElapsed >= 500L) {
                         lastOutsideObserveElapsed = now
                         GeneralAppTracker.onObserve(appCtx, fg)
@@ -602,7 +589,6 @@ object LongformDiagnosticHud {
                 MotionEvent.ACTION_UP -> {
                     GeneralAppTracker.notifyHudInteraction()
                     if (!isDragging) {
-                        // 드래그가 아닌 가벼운 터치일 때: 아이콘 ↔ 상세 HUD 자유 전환
                         setExpanded(appCtx, !isExpanded)
                     }
                     true
@@ -624,7 +610,6 @@ object LongformDiagnosticHud {
             return false
         }
 
-        // 가벼운 UI 갱신 루프 (dirty-check로 실제 변경이 없으면 오버레이 리드로우 0회)
         outsideTouchWatchEnabled = true
         dormantOwnAppRendered = false
         lastAppContext = appCtx
@@ -637,8 +622,6 @@ object LongformDiagnosticHud {
                 }
                 val inOwnApp = WritingGuard.inAppForeground ||
                     JevObservationHub.foregroundPackage == appCtx.packageName
-                // ITV 내부 화면(홈/캘린더 스크롤 등)에서는 FLAG_WATCH_OUTSIDE_TOUCH 자체를 꺼서
-                // 모든 터치마다 InputDispatcher -> HUD 오버레이 IPC(ACTION_OUTSIDE)가 발생하지 않도록 차단
                 val shouldWatchOutside = !inOwnApp
                 if (outsideTouchWatchEnabled != shouldWatchOutside) {
                     outsideTouchWatchEnabled = shouldWatchOutside
@@ -655,8 +638,6 @@ object LongformDiagnosticHud {
                     }
                 }
                 if (inOwnApp && !isExpanded) {
-                    // ITV 내부에서 접힌 작은 아이콘 상태일 때는 최초 1회만 그린 뒤
-                    // 메인 스레드 currentEvaluationContext() / Binder IPC / 재드로우를 완전히 생략
                     if (!dormantOwnAppRendered) {
                         renderHud(appCtx)
                         dormantOwnAppRendered = true
@@ -674,7 +655,6 @@ object LongformDiagnosticHud {
                 delay(intervalMs)
             }
         }
-        // 실제 Jev 호출로 새 확률이 도착하면 주기 대기 없이 즉시(0ms 지연) 표정·퍼센트 갱신
         scope?.launch {
             try {
                 JevRuntime.get(appCtx).state
@@ -696,7 +676,7 @@ object LongformDiagnosticHud {
     }
 
     /**
-     * 작은 앱 아이콘 모드(false)와 펼쳐진 상세 HUD 모드(true)를 전환합니다.
+     * 작은 앱 아이콘 모드(false)와 펼쳐진 상세 진단 HUD 모드(true)를 전환합니다.
      */
     fun setExpanded(context: Context, expand: Boolean) {
         if (!isShowing) return
@@ -737,7 +717,6 @@ object LongformDiagnosticHud {
         val guardReason = WritingGuard.blockReason()
         val isWritingBlocked = guardReason != null && !guardReason.startsWith("ITV 내부")
 
-        // 먼저 현재 상태의 대표 색상(개입 가능=초록, 전환 대기=노랑, 개입 불가=빨강, 수면=보라) 계산 -> 작은 아이콘 테두리/점에도 반영
         val statusColor = if (isSleeping) {
             Color.parseColor("#B197FC")
         } else {
@@ -774,7 +753,6 @@ object LongformDiagnosticHud {
             lastAppliedStatusColor = statusColor
         }
 
-        // Jev 확률 vs 우리 앱 보정 기준 확률 차이에 따른 5단계 표정 계산 (앱 내 테스트 창과 동일한 단일 기준 컨텍스트 사용)
         val jevRuntime = if (JevFeature.available()) runCatching { JevRuntime.get(appCtx) }.getOrNull() else null
         val jevEnabled = jevRuntime?.enabled == true
         val jevState = jevRuntime?.state?.value
@@ -789,11 +767,9 @@ object LongformDiagnosticHud {
         } else {
             null
         }
-        // 기본 표정은 1단계 해맑(BRIGHT)으로 시작하고, Jev 확률이 측정되면 차이에 따라 5단계 자동 전환
         val activeMood = previewMoodOverride ?: liveProbabilityMood ?: PuppyMood.BRIGHT
         currentProbabilityMood = activeMood
 
-        // 아이콘 우선순위: 1) 야간 수면 대기(isSleeping) -> 2) 5단계 표정(기본 BRIGHT / 실시간 Jev 차이 / 테스트)
         if (isSleeping) {
             if (lastAppliedIconKey != "SLEEP") {
                 collapsedIconImageView?.setImageResource(R.drawable.itv_motion_sleep)
@@ -810,7 +786,6 @@ object LongformDiagnosticHud {
             }
         }
 
-        // HUD가 아이콘으로 접혀 있는 상태에서도 카테고리별 누적 사용 시간은 끊기지 않고 계속 집계한다.
         val pm = cachedPowerManager ?: appCtx.getSystemService(PowerManager::class.java).also { cachedPowerManager = it }
         val km = cachedKeyguardManager ?: appCtx.getSystemService(KeyguardManager::class.java).also { cachedKeyguardManager = it }
         val isUnlockedNow = (pm?.isInteractive == true) && (km?.isKeyguardLocked != true)
@@ -828,10 +803,8 @@ object LongformDiagnosticHud {
             paused = isUnlockedNow && isOwnOrSystemPkg
         )
 
-        // 아이콘으로 접혀 있는 상태라면 텍스트 뷰 렌더링만 생략 (배터리 절약)
         if (!isExpanded) return
 
-        // 펼침 카드 내 Jev 확률 vs 우리 앱 기준 확률 차이 표시 갱신
         when {
             previewMoodOverride != null -> {
                 val m = previewMoodOverride!!
@@ -878,7 +851,6 @@ object LongformDiagnosticHud {
         }
 
         when {
-            // 1. 인스타그램 전면 실행 중
             fgPkg == JevSettings.INSTAGRAM || ig.isInInstagram -> {
                 val powerTag = if (ig.isPowerSaveScanMode) " · 🔋절전" else ""
                 val (modeLabel, modeColor) = when (ig.mode) {
@@ -923,7 +895,6 @@ object LongformDiagnosticHud {
                 timerText.setTextColorIfChanged(Color.parseColor("#E0E0E0"))
             }
 
-            // 2. 유튜브 전면 실행 중
             fgPkg == JevSettings.YOUTUBE || (yt.mode != YoutubeWatchMode.BACKGROUND && yt.mode != YoutubeWatchMode.UNKNOWN) -> {
                 val isWatching = yt.mode == YoutubeWatchMode.PORTRAIT_WATCH || yt.mode == YoutubeWatchMode.LANDSCAPE_FULLSCREEN
                 val powerTag = if (yt.isPowerSaveScanMode) " · 🔋절전" else ""
@@ -1007,7 +978,6 @@ object LongformDiagnosticHud {
                 )
             }
 
-            // 3. 그 외 모든 앱 (게임, 영상/OTT, 메신저, 음성통화, 문서, 브라우저, SNS, 쇼핑, 홈 화면, 우리 앱 등)
             else -> {
                 val powerTag = if (gen.isPowerSaveScanMode) " · 🔋절전" else ""
                 val headerColor = when (gen.category) {
@@ -1045,7 +1015,6 @@ object LongformDiagnosticHud {
             }
         }
 
-        // 2-5. 앱 카테고리별 누적 사용량 및 세션 총 사용시간 표시 갱신 (집계는 접힘/펼침 무관하게 상단에서 수행됨)
         val activeCats = SessionCategoryTracker.getActiveCategories()
         val totalPhysMs = SessionCategoryTracker.getTotalPhysicalMs()
         val totalWeightMs = SessionCategoryTracker.getTotalWeightedMs()

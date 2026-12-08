@@ -1229,29 +1229,144 @@ class JevRuntime private constructor(context: Context) {
             }
         }
     }
-    private fun persist() {
-        savedAt=SystemClock.elapsedRealtime()
-        val json=JSONObject()
-            .put("boot",bootId)
-            .put("sessionCategories", com.example.itv.infrastructure.observation.SessionCategoryTracker.toJson())
-        for((pkg,frame) in tracker.states) {
-            val c=controls[pkg] ?: Attempt()
-            json.put(pkg,JSONObject().put("session",frame.id).put("total",frame.totalMs)
-                .put("totalShortform",frame.totalShortformMs).put("totalMid",frame.totalMidMs).put("totalLow",frame.totalLowMs)
-                .put("entered",frame.entered)
-                .put("lastActiveWallMs",lastActiveWallMs[pkg] ?: 0L).put("lastActiveDate",lastActiveDate[pkg] ?: "")
-                .put("at",c.at).put("attemptTotal",c.total).put("attemptRawTotal",c.total).put("asked",c.asked)
-                .put("suppressed",c.suppressedSession ?: "").put("deferUntil",c.deferUntil).put("attemptSession",c.lastSession ?: frame.id)
-                .put("dynInterval", c.dynamicIntervalSeconds).put("lastGap", c.lastGap ?: -1.0)
-                .put("lastOutcome", c.lastOutcome ?: ""))
+    private data class PersistPackageSnapshot(
+        val pkg: String,
+        val session: String,
+        val total: Long,
+        val totalShortform: Long,
+        val totalMid: Long,
+        val totalLow: Long,
+        val entered: Boolean,
+        val lastActiveWallMs: Long,
+        val lastActiveDate: String,
+        val at: Long,
+        val attemptTotal: Long,
+        val asked: Boolean,
+        val suppressed: String,
+        val deferUntil: Long,
+        val attemptSession: String,
+        val dynInterval: Int,
+        val lastGap: Double,
+        val lastOutcome: String,
+    )
+
+    private fun pruneStalePackages(nowWall: Long, nowElapsed: Long) {
+        if (tracker.states.size <= 8 && controls.size <= 8) return
+        val protectedPkgs = HashSet<String>(8).apply {
+            add(JevSettings.INSTAGRAM)
+            add(JevSettings.YOUTUBE)
+            add("ALL")
+            JevObservationHub.foregroundPackage?.let { add(it) }
+            approval?.captured?.packageName?.let { add(it) }
+            displayedApproval?.captured?.packageName?.let { add(it) }
+            pendingTransferApproval?.captured?.packageName?.let { add(it) }
         }
-        val serialized = json.toString()
-        if (serialized == lastPersistedJson) return
-        lastPersistedJson = serialized
-        scope.launch {
+        val staleCutoffMs = JevSessionTracker.SESSION_TIMEOUT_MS * 2L // 30분 이상 미사용
+        val stalePkgs = mutableListOf<String>()
+        for (pkg in tracker.states.keys) {
+            if (pkg in protectedPkgs) continue
+            val lastWall = lastActiveWallMs[pkg] ?: 0L
+            val ctrl = controls[pkg]
+            val deferred = ctrl != null && ctrl.deferUntil > nowElapsed
+            val staleByWall = lastWall == 0L || (nowWall - lastWall) >= staleCutoffMs
+            if (staleByWall && !deferred) {
+                stalePkgs.add(pkg)
+            }
+        }
+        for (pkg in stalePkgs) {
+            tracker.states.remove(pkg)
+            controls.remove(pkg)
+            lastActiveWallMs.remove(pkg)
+            lastActiveDate.remove(pkg)
+        }
+        // controls/lastActive maps에 남은 고아 키도 함께 정리
+        val orphanCtrlKeys = controls.keys.filter { pkg ->
+            pkg !in protectedPkgs && pkg !in tracker.states && ((controls[pkg]?.deferUntil ?: 0L) <= nowElapsed)
+        }
+        for (pkg in orphanCtrlKeys) {
+            controls.remove(pkg)
+            lastActiveWallMs.remove(pkg)
+            lastActiveDate.remove(pkg)
+        }
+    }
+
+    private fun persist() {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        savedAt = nowElapsed
+        pruneStalePackages(nowWall = nowWall, nowElapsed = nowElapsed)
+
+        // 메인 스레드에서는 경량 원시 스냅샷만 복사하고, JSON 조립·직렬화·저장은 IO 스레드에서 수행
+        val categorySnapshot = com.example.itv.infrastructure.observation.SessionCategoryTracker.getActiveCategories()
+        val pkgSnapshots = ArrayList<PersistPackageSnapshot>(tracker.states.size)
+        for ((pkg, frame) in tracker.states) {
+            val c = controls[pkg]
+            pkgSnapshots.add(
+                PersistPackageSnapshot(
+                    pkg = pkg,
+                    session = frame.id,
+                    total = frame.totalMs,
+                    totalShortform = frame.totalShortformMs,
+                    totalMid = frame.totalMidMs,
+                    totalLow = frame.totalLowMs,
+                    entered = frame.entered,
+                    lastActiveWallMs = lastActiveWallMs[pkg] ?: 0L,
+                    lastActiveDate = lastActiveDate[pkg] ?: "",
+                    at = c?.at ?: 0L,
+                    attemptTotal = c?.total ?: 0L,
+                    asked = c?.asked ?: false,
+                    suppressed = c?.suppressedSession ?: "",
+                    deferUntil = c?.deferUntil ?: 0L,
+                    attemptSession = c?.lastSession ?: frame.id,
+                    dynInterval = c?.dynamicIntervalSeconds ?: 300,
+                    lastGap = c?.lastGap ?: -1.0,
+                    lastOutcome = c?.lastOutcome ?: "",
+                )
+            )
+        }
+        val currentBootId = bootId
+        scope.launch(Dispatchers.IO) {
             persistMutex.lock()
-            try { runCatching { store.writeControl("runtime", serialized) }.onFailure { store.notice.value="관측 상태 저장 실패" } }
-            finally { persistMutex.unlock() }
+            try {
+                val catJson = JSONObject()
+                for ((cat, ms) in categorySnapshot) {
+                    if (ms > 0L) catJson.put(cat.name, ms)
+                }
+                val json = JSONObject()
+                    .put("boot", currentBootId)
+                    .put("sessionCategories", catJson)
+                for (entry in pkgSnapshots) {
+                    json.put(
+                        entry.pkg,
+                        JSONObject()
+                            .put("session", entry.session)
+                            .put("total", entry.total)
+                            .put("totalShortform", entry.totalShortform)
+                            .put("totalMid", entry.totalMid)
+                            .put("totalLow", entry.totalLow)
+                            .put("entered", entry.entered)
+                            .put("lastActiveWallMs", entry.lastActiveWallMs)
+                            .put("lastActiveDate", entry.lastActiveDate)
+                            .put("at", entry.at)
+                            .put("attemptTotal", entry.attemptTotal)
+                            .put("attemptRawTotal", entry.attemptTotal)
+                            .put("asked", entry.asked)
+                            .put("suppressed", entry.suppressed)
+                            .put("deferUntil", entry.deferUntil)
+                            .put("attemptSession", entry.attemptSession)
+                            .put("dynInterval", entry.dynInterval)
+                            .put("lastGap", entry.lastGap)
+                            .put("lastOutcome", entry.lastOutcome)
+                    )
+                }
+                val serialized = json.toString()
+                if (serialized == lastPersistedJson) return@launch
+                lastPersistedJson = serialized
+                runCatching { store.writeControl("runtime", serialized) }
+                    .onFailure { store.notice.value = "관측 상태 저장 실패" }
+            } finally {
+                persistMutex.unlock()
+            }
         }
     }
     fun sessionState(pkg: String) = tracker.states[pkg]

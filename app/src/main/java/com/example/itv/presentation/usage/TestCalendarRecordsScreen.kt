@@ -21,6 +21,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,26 +43,39 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import android.util.LruCache
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -115,6 +132,7 @@ import com.example.itv.presentation.components.calendarPaperBackdrop
 import com.example.itv.presentation.components.itvSeasonalSignboardSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
@@ -323,14 +341,23 @@ internal fun TestCalendarRecordsScreen(
         }
     }
 
-    // Month-level health evaluation bundle (hydrates instantaneously from post-login preload cache when available)
+    // SnapshotStateMap keyed by YearMonth so preloading an adjacent month ONLY invalidates that
+    // single offscreen page (0 recompositions on visible months!).
     val initialCachedBundle = remember(viewMonth, today, stampedDates) {
         CalendarHealthLoader.getCachedMonth(viewMonth, today, stampedDates)
     }
-    var monthBundle by remember { mutableStateOf(initialCachedBundle) }
-    var loadingMonth by remember { mutableStateOf(initialCachedBundle == null) }
-    var monthSwitchRequestTick by remember { mutableIntStateOf(0) }
-    val lastHandledMonthSwitchTick = remember { intArrayOf(0) }
+    val monthBundles = remember {
+        mutableStateMapOf<YearMonth, CalendarMonthHealthBundle>().apply {
+            if (initialCachedBundle != null) put(viewMonth, initialCachedBundle)
+            val prevMonth = viewMonth.minusMonths(1)
+            CalendarHealthLoader.getCachedMonth(prevMonth, today, stampedDates)?.let { put(prevMonth, it) }
+            val prev2Month = viewMonth.minusMonths(2)
+            CalendarHealthLoader.getCachedMonth(prev2Month, today, stampedDates)?.let { put(prev2Month, it) }
+        }
+    }
+    val monthBundle = monthBundles[viewMonth] ?: CalendarHealthLoader.getCachedMonth(viewMonth, today, stampedDates)
+    var loadingMonth by remember { mutableStateOf(monthBundle == null) }
+    val lastHandledReloadVersion = remember { intArrayOf(calendarReloadVersion) }
     var scannedMonthTallies by remember { mutableStateOf<Map<YearMonth, Pair<Int, Int>>>(emptyMap()) }
 
     // Streak, Shield & Monthly Treasure Chest reward state
@@ -351,6 +378,10 @@ internal fun TestCalendarRecordsScreen(
     }
 
     val currentYearMonth = remember(today) { YearMonth.from(today) }
+    val calendarPagerState = rememberPagerState(
+        initialPage = CalendarMonthPagerPolicy.pageForMonth(viewMonth, currentYearMonth),
+        pageCount = { CalendarMonthPagerPolicy.TOTAL_MONTH_PAGES }
+    )
     val unclaimedByDirection = remember(
         viewMonth,
         currentYearMonth,
@@ -463,20 +494,6 @@ internal fun TestCalendarRecordsScreen(
         )
     }
 
-    // 캘린더 셀별 연속 스트릭 연결 띠 + 최신일/마일스톤 불꽃(🔥) 메타데이터
-    val calendarStreakVisuals = remember(viewMonth, rewardSnapshot.recentDayTiers, rewardSnapshot.protectedDates, monthBundle, today) {
-        val mergedTiers = rewardSnapshot.recentDayTiers.toMutableMap()
-        monthBundle?.assessments?.forEach { (date, assessment) ->
-            mergedTiers[date] = assessment.tier
-        }
-        CalendarStreakPolicy.computeCalendarStreakVisuals(
-            viewMonth = viewMonth,
-            dayTiers = mergedTiers,
-            today = today,
-            protectedDates = rewardSnapshot.protectedDates
-        )
-    }
-
     val handleChestClick = remember(viewMonth, monthlyCounter) {
         { item: com.example.itv.domain.reward.MonthlyChestItemState ->
             when (item.status) {
@@ -503,11 +520,10 @@ internal fun TestCalendarRecordsScreen(
                     )
                 }
                 ChestClaimStatus.LOCKED -> {
-                    android.widget.Toast.makeText(
+                    com.example.itv.presentation.components.ItvToast.warning(
                         context,
-                        "${item.tier.shortTitle}는 해맑음·웃음 스탬프 ${item.remainingToUnlock}개 더 모으면 열 수 있어요!",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                        "${item.tier.shortTitle}는 해맑음·웃음 스탬프를 ${item.remainingToUnlock}개 더 모으면 열 수 있어요"
+                    )
                 }
             }
         }
@@ -518,36 +534,32 @@ internal fun TestCalendarRecordsScreen(
     var loadingDialogDayReport by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewMonth, today, calendarReloadVersion, stampedDates) {
-        val isExplicitMonthSwitch = monthSwitchRequestTick != lastHandledMonthSwitchTick[0]
-        lastHandledMonthSwitchTick[0] = monthSwitchRequestTick
+        val needsForceReload = calendarReloadVersion != lastHandledReloadVersion[0]
+        lastHandledReloadVersion[0] = calendarReloadVersion
 
         val effectiveStamped = DailyStampPrefs.getStampedDates(context)
         if (effectiveStamped != stampedDates) {
             stampedDates = effectiveStamped
         }
-        val cached = CalendarHealthLoader.consumeFreshPreload(viewMonth, today, effectiveStamped)
-            ?: if (calendarReloadVersion == 0) {
-                CalendarHealthLoader.getCachedMonth(viewMonth, today, effectiveStamped)
-            } else {
-                null
+        if (needsForceReload) {
+            monthBundles.clear()
+        }
+
+        val cached = if (needsForceReload) {
+            null
+        } else {
+            CalendarHealthLoader.consumeFreshPreload(viewMonth, today, effectiveStamped)
+                ?: CalendarHealthLoader.getCachedMonth(viewMonth, today, effectiveStamped)
+        }
+
+        if (cached != null) {
+            if (monthBundles[viewMonth] != cached) {
+                monthBundles[viewMonth] = cached
             }
-
-        // Fast-path hydration when NOT switching months (e.g., initial preloaded Home or tab return)
-        if (!isExplicitMonthSwitch && cached != null) {
-            monthBundle = cached
             loadingMonth = false
-            return@LaunchedEffect
-        }
-
-        val showSleepingLoader = isExplicitMonthSwitch || monthBundle?.viewMonth != viewMonth
-        val startedAtMs = SystemClock.elapsedRealtime()
-        if (showSleepingLoader) {
+        } else {
             loadingMonth = true
-        }
-        try {
-            val loadedBundle = if (cached != null) {
-                cached
-            } else {
+            try {
                 val todayRep = withContext(Dispatchers.IO) {
                     if (viewMonth == YearMonth.from(today)) {
                         runCatching { context.queryUsageReport(1, today) }.getOrNull()
@@ -558,30 +570,61 @@ internal fun TestCalendarRecordsScreen(
                 val nightRep: NightReport? = withContext(Dispatchers.IO) {
                     runCatching { queryNightReport(context, 45, finalizeActiveWake = true) }.getOrNull()
                 }
-                CalendarHealthLoader.loadMonth(
+                val loadedBundle = CalendarHealthLoader.loadMonth(
                     context = context,
                     viewMonth = viewMonth,
                     todayReport = todayRep,
                     existingNightReport = nightRep,
                     stampedDates = effectiveStamped,
-                    forceRefresh = calendarReloadVersion > 0
+                    forceRefresh = needsForceReload
                 )
+                monthBundles[viewMonth] = loadedBundle
+            } catch (_: Exception) {
+                // Keep whatever cached pages exist
+            } finally {
+                loadingMonth = false
             }
-            if (showSleepingLoader) {
-                val minDisplayMs = 900L
-                val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
-                val remainingMs = minDisplayMs - elapsedMs
-                if (remainingMs > 0L) {
-                    delay(remainingMs)
+        }
+
+        // Silently pre-warm adjacent months (prev 1, prev 2, next 1) off the main thread and only
+        // commit to SnapshotStateMap once the pager is idle so swipes never suffer preload composition spikes.
+        val adjacentMonths = buildList {
+            add(viewMonth.minusMonths(1))
+            if (viewMonth < currentYearMonth) add(viewMonth.plusMonths(1))
+            add(viewMonth.minusMonths(2))
+        }
+        adjacentMonths.forEach { adjMonth ->
+            val existingAdj = monthBundles[adjMonth]
+                ?: CalendarHealthLoader.getCachedMonth(adjMonth, today, effectiveStamped)
+            if (existingAdj != null) {
+                if (monthBundles[adjMonth] != existingAdj) {
+                    snapshotFlow { calendarPagerState.isScrollInProgress }.first { !it }
+                    monthBundles[adjMonth] = existingAdj
+                }
+            } else {
+                val preloadedAdj = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val adjTodayRep = if (adjMonth == currentYearMonth) {
+                            runCatching { context.queryUsageReport(1, today) }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val adjNightRep = runCatching { queryNightReport(context, 45, finalizeActiveWake = true) }.getOrNull()
+                        CalendarHealthLoader.loadMonth(
+                            context = context,
+                            viewMonth = adjMonth,
+                            todayReport = adjTodayRep,
+                            existingNightReport = adjNightRep,
+                            stampedDates = effectiveStamped,
+                            forceRefresh = false
+                        )
+                    }
+                }.getOrNull()
+                if (preloadedAdj != null) {
+                    snapshotFlow { calendarPagerState.isScrollInProgress }.first { !it }
+                    monthBundles[adjMonth] = preloadedAdj
                 }
             }
-            monthBundle = loadedBundle
-        } catch (_: Exception) {
-            if (monthBundle?.viewMonth != viewMonth) {
-                monthBundle = null
-            }
-        } finally {
-            loadingMonth = false
         }
     }
 
@@ -621,20 +664,21 @@ internal fun TestCalendarRecordsScreen(
         }
     }
 
-    val daysInMonth = viewMonth.lengthOfMonth()
-    val firstDayOfWeek = viewMonth.atDay(1).dayOfWeek.value % 7 // 0 for Sun
-
     if (showGradeHelpDialog) {
         HealthStampHelpDialog(onDismiss = { showGradeHelpDialog = false })
     }
 
     detailDialogDate?.let { dialogDate ->
+        val dialogYearMonth = YearMonth.from(dialogDate)
+        val dialogMonthBundle = monthBundles[dialogYearMonth]
+            ?: CalendarHealthLoader.getCachedMonth(dialogYearMonth, today, stampedDates)
+            ?: monthBundle
         CalendarDayDetailDialog(
             date = dialogDate,
             today = today,
-            assessment = monthBundle?.assessments?.get(dialogDate),
-            facts = monthBundle?.facts?.get(dialogDate),
-            baselineBedtimeMin = monthBundle?.baselineBedtimeMinute,
+            assessment = dialogMonthBundle?.assessments?.get(dialogDate),
+            facts = dialogMonthBundle?.facts?.get(dialogDate),
+            baselineBedtimeMin = dialogMonthBundle?.baselineBedtimeMinute,
             loadingMonth = loadingMonth,
             dayReport = dialogDayReport,
             loadingDayReport = loadingDialogDayReport,
@@ -754,6 +798,39 @@ internal fun TestCalendarRecordsScreen(
                     shieldCount = rewardSnapshot.streakShieldCount,
                     onClick = { showStreakDetailDialog = true }
                 )
+                val isCalendarMotionActive by remember(calendarPagerState, listState) {
+                    derivedStateOf { calendarPagerState.isScrollInProgress || listState.isScrollInProgress }
+                }
+                PauseSeasonalMotionWhileActive(active = isCalendarMotionActive)
+
+                // Commit month state ONLY when the swipe settles so the 420ms glide never triggers
+                // mid-animation full-screen recompositions, streak/reward recalculations, or semantics churn.
+                LaunchedEffect(calendarPagerState, currentYearMonth) {
+                    snapshotFlow { calendarPagerState.settledPage }.collect { page ->
+                        val pagedMonth = CalendarMonthPagerPolicy.monthForPage(page, currentYearMonth)
+                        if (currentMonthStr != pagedMonth.toString()) {
+                            currentMonthStr = pagedMonth.toString()
+                            selectedDateStr = if (pagedMonth == currentYearMonth) {
+                                today.toString()
+                            } else {
+                                pagedMonth.atEndOfMonth().toString()
+                            }
+                        }
+                    }
+                }
+
+                // Sync programmatic month changes (e.g., external date focus / stamp ritual jump) into pager
+                LaunchedEffect(viewMonth, currentYearMonth) {
+                    val targetPage = CalendarMonthPagerPolicy.pageForMonth(viewMonth, currentYearMonth)
+                    if (calendarPagerState.settledPage != targetPage && !calendarPagerState.isScrollInProgress) {
+                        calendarPagerState.scrollToPage(targetPage)
+                    }
+                }
+
+                val calendarSwipeSpec = remember {
+                    tween<Float>(durationMillis = 420, easing = FastOutSlowInEasing)
+                }
+
                 ItvTactileCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -765,248 +842,298 @@ internal fun TestCalendarRecordsScreen(
                     shadowOffsetX = 2.dp,
                     shadowOffsetY = 3.5.dp
                 ) {
-                    // Top Tier: Seasonal Postcard Banner hosting ‹ Year-Month ›
-                    ItvSeasonalCalendarBanner {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CalendarMonthNavButton(
-                                symbol = "‹",
-                                enabled = true,
-                                unclaimedCount = unclaimedPrevCount,
-                                onClick = {
-                                    val prev = viewMonth.minusMonths(1)
-                                    monthSwitchRequestTick++
-                                    loadingMonth = true
-                                    currentMonthStr = prev.toString()
-                                    selectedDateStr = prev.atEndOfMonth().toString()
-                                }
-                            )
-
-                            Text(
-                                text = "${viewMonth.year}년 ${viewMonth.monthValue}월",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = CardInk,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.weight(1f)
-                            )
-
-                            val canGoNext = viewMonth < currentYearMonth
-                            CalendarMonthNavButton(
-                                symbol = "›",
-                                enabled = canGoNext,
-                                unclaimedCount = if (canGoNext) unclaimedNextCount else 0,
-                                onClick = {
-                                    if (canGoNext) {
-                                        val next = viewMonth.plusMonths(1)
-                                        monthSwitchRequestTick++
-                                        loadingMonth = true
-                                        currentMonthStr = next.toString()
-                                        selectedDateStr = if (next == currentYearMonth) {
-                                            today.toString()
-                                        } else {
-                                            next.atDay(1).toString()
-                                        }
-                                    }
-                                }
-                            )
+                    // Isolated header banner observes currentPage locally so HorizontalPager & 93 day cells
+                    // experience ZERO recomposition while gliding between months.
+                    CalendarPagerMonthBanner(
+                        pagerState = calendarPagerState,
+                        currentYearMonth = currentYearMonth,
+                        unclaimedPrevCount = unclaimedPrevCount,
+                        unclaimedNextCount = unclaimedNextCount,
+                        onPrevClick = {
+                            scope.launch {
+                                calendarPagerState.animateScrollToPage(
+                                    page = (calendarPagerState.currentPage - 1).coerceAtLeast(0),
+                                    animationSpec = calendarSwipeSpec
+                                )
+                            }
+                        },
+                        onNextClick = {
+                            scope.launch {
+                                calendarPagerState.animateScrollToPage(
+                                    page = (calendarPagerState.currentPage + 1)
+                                        .coerceAtMost(CalendarMonthPagerPolicy.LATEST_PAGE_INDEX),
+                                    animationSpec = calendarSwipeSpec
+                                )
+                            }
                         }
-                    }
+                    )
 
-                    // Bottom Tier: Equipped Calendar Paper Theme backdrop + Crisp Calendar Grid
-                    val showMonthLoading = loadingMonth || monthBundle?.viewMonth != viewMonth
+                    // Bottom Tier: Equipped Calendar Paper Theme backdrop + Real 1:1 HorizontalPager Calendar
                     val equippedPaperTheme = LocalCalendarPaperTheme.current
-                    Column(
-                        Modifier
+                    // Compute square stamp size once per screen width (eliminates 93 BoxWithConstraints subcompositions!)
+                    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                    val calendarStampSize = remember(screenWidthDp) {
+                        ((screenWidthDp - 56f) / 7f).coerceIn(28f, 42.5f).dp
+                    }
+                    Box(
+                        modifier = Modifier
                             .fillMaxWidth()
                             .calendarPaperBackdrop(
                                 theme = equippedPaperTheme,
                                 isDark = isDark,
                                 isCompactPreview = false
                             )
-                            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
                     ) {
-                    if (showMonthLoading) {
-                        CalendarSleepingPuppyLoader(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(398.dp)
-                        )
-                    } else {
-                    // Inline Monthly Treasure Chest Progress Bar (replaces 6-tier text legend)
-                    InlineMonthlyTreasureProgressBar(
-                        counter = monthlyCounter,
-                        preloadedOutlineBitmap = sharedOutlineBitmap,
-                        onChestClick = handleChestClick
-                    )
+                        HorizontalPager(
+                            state = calendarPagerState,
+                            beyondViewportPageCount = 1,
+                            flingBehavior = PagerDefaults.flingBehavior(
+                                state = calendarPagerState,
+                                snapAnimationSpec = calendarSwipeSpec,
+                                snapPositionalThreshold = 0.25f
+                            ),
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { page ->
+                            CalendarPagerPageSemanticsGuard(
+                                pagerState = calendarPagerState,
+                                page = page
+                            ) {
+                            val pageMonth = CalendarMonthPagerPolicy.monthForPage(page, currentYearMonth)
+                            val pageBundle = monthBundles[pageMonth]
+                                ?: CalendarHealthLoader.getCachedMonth(pageMonth, today, stampedDates)
 
-                    // Weekdays Row
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        listOf("일", "월", "화", "수", "목", "금", "토").forEachIndexed { idx, name ->
-                            val color = when (idx) {
-                                0 -> Color(0xFFE53935)
-                                6 -> Color(0xFF1E88E5)
-                                else -> CardSubInk
-                            }
-                            Text(
-                                text = name,
-                                modifier = Modifier.weight(1f),
-                                textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = color
-                            )
-                        }
-                    }
-
-                    // Month Grid (7 columns)
-                    run {
-                        val totalSlots = firstDayOfWeek + daysInMonth
-                        val rowsCount = (totalSlots + 6) / 7
-                        gridMonthRef[0] = viewMonth
-
-                        // Single stable click handler shared by all 31 day cells so tapping only recomposes affected cells
-                        val onCalendarDayClick = remember(viewMonth, monthBundle, stampedDates, today, selectedStampCharacter) {
-                            { dayNum: Int ->
-                                val date = viewMonth.atDay(dayNum)
-                                val assessment = monthBundle?.assessments?.get(date)
-                                val tier = assessment?.tier ?: DailyHealthTier.NO_DATA
-                                val isYesterdayPending = date == today.minusDays(1) &&
-                                    tier != DailyHealthTier.NO_DATA &&
-                                    tier != DailyHealthTier.IN_PROGRESS &&
-                                    date.toString() !in stampedDates
-                                selectedDateStr = date.toString()
-                                if (isYesterdayPending && assessment != null) {
-                                    launchRitual(
-                                        StampRitualRequest(
-                                            date = date,
-                                            tier = assessment.tier,
-                                            score = assessment.score,
-                                            headline = assessment.headline,
-                                            isMorningAuto = false,
-                                            isTestPreview = false,
-                                            character = selectedStampCharacter,
-                                            sourceCellBounds = resolveCellBounds(date)
-                                        )
-                                    )
-                                } else {
-                                    detailDialogDate = date
-                                }
-                            }
-                        }
-
-                        // ONE single onPlaced on the 7xN grid container (zero per-cell onPlaced callbacks during scroll!)
-                        Column(
-                            modifier = Modifier.onPlaced { coords ->
-                                gridCoordsRef[0] = coords
-                            },
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            for (rowIndex in 0 until rowsCount) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    for (colIndex in 0 until 7) {
-                                        val slotIndex = (rowIndex * 7) + colIndex
-                                        val dayNum = slotIndex - firstDayOfWeek + 1
-                                        if (dayNum in 1..daysInMonth) {
-                                            val date = viewMonth.atDay(dayNum)
-                                            val assessment = monthBundle?.assessments?.get(date)
-                                            val tier = assessment?.tier ?: DailyHealthTier.NO_DATA
-                                            val hasData = tier != DailyHealthTier.NO_DATA
-                                            val isYesterdayPendingStamp = date == today.minusDays(1) &&
-                                                hasData &&
-                                                tier != DailyHealthTier.IN_PROGRESS &&
-                                                date.toString() !in stampedDates
-
-                                            CalendarStampCell(
-                                                day = dayNum,
-                                                dayOfWeek = date.dayOfWeek,
-                                                tier = tier,
-                                                hasData = hasData,
-                                                isToday = date == today,
-                                                isSelected = date == selectedDate,
-                                                isPendingStamp = isYesterdayPendingStamp,
-                                                isShieldProtected = date in rewardSnapshot.protectedDates,
-                                                isLiftedForRitual = activeRitualDate == date || localRitualRequest?.date == date,
-                                                streakVisual = calendarStreakVisuals[date],
-                                                preloadedOutlineBitmap = sharedOutlineBitmap,
-                                                onDayClick = onCalendarDayClick,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        } else {
-                                            Spacer(Modifier.weight(1f))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Morning Stamp Prompt if yesterday is finalized and not yet stamped!
-                    val yesterday = today.minusDays(1)
-                    val yesterdayAssessment = monthBundle?.assessments?.get(yesterday)
-                    val showYesterdayStampBtn = yesterdayAssessment != null &&
-                        yesterdayAssessment.tier != DailyHealthTier.NO_DATA &&
-                        yesterdayAssessment.tier != DailyHealthTier.IN_PROGRESS &&
-                        yesterday.toString() !in stampedDates
-
-                    if (showYesterdayStampBtn) {
-                        ItvTactileButton(
-                            onClick = {
-                                selectedDateStr = yesterday.toString()
-                                launchRitual(
-                                    StampRitualRequest(
-                                        date = yesterday,
-                                        tier = yesterdayAssessment.tier,
-                                        score = yesterdayAssessment.score,
-                                        headline = yesterdayAssessment.headline,
-                                        isMorningAuto = false,
-                                        isTestPreview = false,
-                                        character = DailyStampPrefs.getSelectedCharacter(context),
-                                        sourceCellBounds = resolveCellBounds(yesterday)
-                                    )
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            containerColor = ItvGreen,
-                            contentColor = Color.White,
-                            borderColor = ItvInkBorder,
-                            shadowColor = ItvInkShadow,
-                            borderWidth = 1.8.dp,
-                            shadowOffsetX = 1.5.dp,
-                            shadowOffsetY = 3.5.dp
-                        ) {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 11.dp, horizontal = 12.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = "🐾 어제(${yesterday.monthValue}/${yesterday.dayOfMonth}) 강아지 도장 쾅! 찍기",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = Color.White
-                                )
+                                if (pageBundle == null) {
+                                    // Avoid mounting 60fps infinite loader animation on offscreen prefetched pages
+                                    if (pageMonth == viewMonth) {
+                                        CalendarSleepingPuppyLoader(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(398.dp)
+                                        )
+                                    } else {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(398.dp)
+                                        )
+                                    }
+                                } else {
+                                    val pageCounter = remember(pageMonth, pageBundle, rewardSnapshot) {
+                                        val tally = pageBundle.tally
+                                        CalendarStreakPolicy.evaluateMonthlyCounter(
+                                            yearMonth = pageMonth,
+                                            goldCount = tally.goldCount,
+                                            silverCount = tally.silverCount,
+                                            claimedTiers = rewardSnapshot.claimedTiersFor(pageMonth)
+                                        )
+                                    }
+                                    val pageStreakVisuals = remember(pageMonth, pageBundle, rewardSnapshot, today) {
+                                        val mergedTiers = rewardSnapshot.recentDayTiers.toMutableMap()
+                                        pageBundle.assessments.forEach { (date, assessment) ->
+                                            if (assessment.tier != DailyHealthTier.NO_DATA) {
+                                                mergedTiers[date] = assessment.tier
+                                            }
+                                        }
+                                        CalendarStreakPolicy.computeCalendarStreakVisuals(
+                                            viewMonth = pageMonth,
+                                            dayTiers = mergedTiers,
+                                            today = today,
+                                            protectedDates = rewardSnapshot.protectedDates
+                                        )
+                                    }
+
+                                    // Inline Monthly Treasure Chest Progress Bar (replaces 6-tier text legend)
+                                    InlineMonthlyTreasureProgressBar(
+                                        counter = pageCounter,
+                                        preloadedOutlineBitmap = sharedOutlineBitmap,
+                                        onChestClick = handleChestClick
+                                    )
+
+                                    // Weekdays Row
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .semantics { isTraversalGroup = true },
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        listOf("일", "월", "화", "수", "목", "금", "토").forEachIndexed { idx, name ->
+                                            val color = when (idx) {
+                                                0 -> Color(0xFFE53935)
+                                                6 -> Color(0xFF1E88E5)
+                                                else -> CardSubInk
+                                            }
+                                            Text(
+                                                text = name,
+                                                modifier = Modifier.weight(1f),
+                                                textAlign = TextAlign.Center,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = color
+                                            )
+                                        }
+                                    }
+
+                                    // Month Grid (7 columns)
+                                    run {
+                                        val pageDaysInMonth = pageMonth.lengthOfMonth()
+                                        val pageFirstDow = pageMonth.atDay(1).dayOfWeek.value % 7
+                                        val totalSlots = pageFirstDow + pageDaysInMonth
+                                        val rowsCount = (totalSlots + 6) / 7
+
+                                        // Single stable click handler shared by all 31 day cells so tapping only recomposes affected cells
+                                        val onCalendarDayClick = remember(pageMonth, pageBundle, stampedDates, today, selectedStampCharacter) {
+                                            { dayNum: Int ->
+                                                val date = pageMonth.atDay(dayNum)
+                                                val assessment = pageBundle.assessments[date]
+                                                val tier = assessment?.tier ?: DailyHealthTier.NO_DATA
+                                                val isYesterdayPending = date == today.minusDays(1) &&
+                                                    tier != DailyHealthTier.NO_DATA &&
+                                                    tier != DailyHealthTier.IN_PROGRESS &&
+                                                    date.toString() !in stampedDates
+                                                selectedDateStr = date.toString()
+                                                if (isYesterdayPending && assessment != null) {
+                                                    launchRitual(
+                                                        StampRitualRequest(
+                                                            date = date,
+                                                            tier = assessment.tier,
+                                                            score = assessment.score,
+                                                            headline = assessment.headline,
+                                                            isMorningAuto = false,
+                                                            isTestPreview = false,
+                                                            character = selectedStampCharacter,
+                                                            sourceCellBounds = resolveCellBounds(date)
+                                                        )
+                                                    )
+                                                } else {
+                                                    detailDialogDate = date
+                                                }
+                                            }
+                                        }
+
+                                        // Update grid bounds only when this page is the settled page, without reading
+                                        // settledPage in Composition so pages never recompose when settling.
+                                        Column(
+                                            modifier = Modifier.onPlaced { coords ->
+                                                if (calendarPagerState.settledPage == page) {
+                                                    gridMonthRef[0] = pageMonth
+                                                    gridCoordsRef[0] = coords
+                                                }
+                                            },
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            for (rowIndex in 0 until rowsCount) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .semantics { isTraversalGroup = true },
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    for (colIndex in 0 until 7) {
+                                                        val slotIndex = (rowIndex * 7) + colIndex
+                                                        val dayNum = slotIndex - pageFirstDow + 1
+                                                        if (dayNum in 1..pageDaysInMonth) {
+                                                            val date = pageMonth.atDay(dayNum)
+                                                            val assessment = pageBundle.assessments[date]
+                                                            val tier = assessment?.tier ?: DailyHealthTier.NO_DATA
+                                                            val hasData = tier != DailyHealthTier.NO_DATA
+                                                            val isYesterdayPendingStamp = date == today.minusDays(1) &&
+                                                                hasData &&
+                                                                tier != DailyHealthTier.IN_PROGRESS &&
+                                                                date.toString() !in stampedDates
+
+                                                            CalendarStampCell(
+                                                                day = dayNum,
+                                                                dayOfWeek = date.dayOfWeek,
+                                                                tier = tier,
+                                                                hasData = hasData,
+                                                                isToday = date == today,
+                                                                isSelected = date == selectedDate,
+                                                                isPendingStamp = isYesterdayPendingStamp,
+                                                                isShieldProtected = date in rewardSnapshot.protectedDates,
+                                                                isLiftedForRitual = activeRitualDate == date || localRitualRequest?.date == date,
+                                                                streakVisual = pageStreakVisuals[date],
+                                                                preloadedOutlineBitmap = sharedOutlineBitmap,
+                                                                stampSize = calendarStampSize,
+                                                                onDayClick = onCalendarDayClick,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                        } else {
+                                                            Spacer(Modifier.weight(1f))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Morning Stamp Prompt if yesterday is finalized and not yet stamped!
+                                    val yesterday = today.minusDays(1)
+                                    val yesterdayAssessment = pageBundle.assessments[yesterday]
+                                    val showYesterdayStampBtn = yesterdayAssessment != null &&
+                                        yesterdayAssessment.tier != DailyHealthTier.NO_DATA &&
+                                        yesterdayAssessment.tier != DailyHealthTier.IN_PROGRESS &&
+                                        yesterday.toString() !in stampedDates
+
+                                    if (showYesterdayStampBtn) {
+                                        ItvTactileButton(
+                                            onClick = {
+                                                selectedDateStr = yesterday.toString()
+                                                launchRitual(
+                                                    StampRitualRequest(
+                                                        date = yesterday,
+                                                        tier = yesterdayAssessment.tier,
+                                                        score = yesterdayAssessment.score,
+                                                        headline = yesterdayAssessment.headline,
+                                                        isMorningAuto = false,
+                                                        isTestPreview = false,
+                                                        character = DailyStampPrefs.getSelectedCharacter(context),
+                                                        sourceCellBounds = resolveCellBounds(yesterday)
+                                                    )
+                                                )
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(14.dp),
+                                            containerColor = ItvGreen,
+                                            contentColor = Color.White,
+                                            borderColor = ItvInkBorder,
+                                            shadowColor = ItvInkShadow,
+                                            borderWidth = 1.8.dp,
+                                            shadowOffsetX = 1.5.dp,
+                                            shadowOffsetY = 3.5.dp
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 11.dp, horizontal = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "🐾 어제(${yesterday.monthValue}/${yesterday.dayOfMonth}) 강아지 도장 쾅! 찍기",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Monthly Stamp Tally Strip
+                                    MonthlyStampTallyStrip(
+                                        tally = pageBundle.tally,
+                                        preloadedOutlineBitmap = sharedOutlineBitmap
+                                    )
+                                }
+                            }
                             }
                         }
-                    }
-
-                    // Monthly Stamp Tally Strip
-                    monthBundle?.tally?.let { tally ->
-                        MonthlyStampTallyStrip(
-                            tally = tally,
-                            preloadedOutlineBitmap = sharedOutlineBitmap
-                        )
-                    }
-                    }
                     }
                 }
             }
@@ -1042,11 +1169,10 @@ internal fun TestCalendarRecordsScreen(
                     highestStreak = highestStreakForInk
                 )
                 if (applied) {
-                    android.widget.Toast.makeText(
+                    com.example.itv.presentation.components.ItvToast.success(
                         context,
-                        "${style.emoji} '${style.title}'가 적용되었어요!",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                        com.example.itv.presentation.components.ItvFeedbackCopy.stampStyleEquipped(style.title)
+                    )
                 }
             },
             onDismiss = { showInkStyleDialog = false }
@@ -1118,17 +1244,15 @@ internal fun TestCalendarRecordsScreen(
                     )
                     if (applied != null) {
                         slamKey++
-                        val feedback = when (applied) {
-                            StreakProtectionSource.SHIELD ->
-                                "강아지 껌 1개를 건네서 ${prompt.priorStreak}일 연속 스트릭을 이어갔어요!"
-                            StreakProtectionSource.POINTS ->
-                                "🪙 ${prompt.pointCost} P로 강아지 껌을 건네서 ${prompt.priorStreak}일 연속 스트릭을 이어갔어요!"
-                        }
-                        android.widget.Toast.makeText(
+                        val feedback = com.example.itv.presentation.components.ItvFeedbackCopy.streakProtected(
+                            source = applied,
+                            priorStreak = prompt.priorStreak,
+                            pointCost = prompt.pointCost
+                        )
+                        com.example.itv.presentation.components.ItvToast.success(
                             context,
-                            feedback,
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            feedback
+                        )
                     }
                     applied
                 }
@@ -1154,6 +1278,82 @@ internal fun TestCalendarRecordsScreen(
             onDismiss = { localMilestoneCelebration = null }
         )
     }
+    }
+}
+
+/**
+ * Prunes accessibility semantics on offscreen prefetched pager pages and during active month
+ * swipes so Compose's `boundsUpdatesEventLoop` & `subtreeSortedByGeometryGrouping` only inspect
+ * the settled visible month instead of 300+ offscreen/moving day nodes.
+ */
+@Composable
+private fun CalendarPagerPageSemanticsGuard(
+    pagerState: PagerState,
+    page: Int,
+    content: @Composable () -> Unit
+) {
+    val suppressSemantics by remember(pagerState, page) {
+        derivedStateOf { pagerState.isScrollInProgress || pagerState.settledPage != page }
+    }
+    Box(
+        modifier = if (suppressSemantics) Modifier.clearAndSetSemantics {} else Modifier
+    ) {
+        content()
+    }
+}
+
+/**
+ * 캘린더 상단 월 제목 및 이전/다음 달 버튼 배너.
+ * `pagerState.currentPage` 읽기를 이 스코프로 격리해 월 스와이프 중 본문/캘린더 셀의 재구성을 막습니다.
+ */
+@Composable
+private fun CalendarPagerMonthBanner(
+    pagerState: PagerState,
+    currentYearMonth: YearMonth,
+    unclaimedPrevCount: Int,
+    unclaimedNextCount: Int,
+    onPrevClick: () -> Unit,
+    onNextClick: () -> Unit
+) {
+    val canGoPrev by remember(pagerState) {
+        derivedStateOf { pagerState.currentPage > 0 }
+    }
+    val canGoNext by remember(pagerState) {
+        derivedStateOf { pagerState.currentPage < CalendarMonthPagerPolicy.LATEST_PAGE_INDEX }
+    }
+    val headerMonth by remember(pagerState, currentYearMonth) {
+        derivedStateOf {
+            CalendarMonthPagerPolicy.monthForPage(pagerState.currentPage, currentYearMonth)
+        }
+    }
+
+    ItvSeasonalCalendarBanner {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CalendarMonthNavButton(
+                symbol = "‹",
+                enabled = canGoPrev,
+                unclaimedCount = unclaimedPrevCount,
+                onClick = { if (canGoPrev) onPrevClick() }
+            )
+            Text(
+                text = "${headerMonth.year}년 ${headerMonth.monthValue}월",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = CardInk,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f)
+            )
+            CalendarMonthNavButton(
+                symbol = "›",
+                enabled = canGoNext,
+                unclaimedCount = if (canGoNext) unclaimedNextCount else 0,
+                onClick = { if (canGoNext) onNextClick() }
+            )
+        }
     }
 }
 
@@ -1538,6 +1738,35 @@ internal fun StampMotionTestBar(
 
 private val CalendarCellShape = RoundedCornerShape(10.dp)
 
+private object CalendarRibbonBitmapCache {
+    private val cache = LruCache<String, ImageBitmap>(24)
+    private val drawScope = CanvasDrawScope()
+
+    fun getOrCreate(
+        key: String,
+        widthPx: Int,
+        heightPx: Int,
+        density: androidx.compose.ui.unit.Density,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        render: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit
+    ): ImageBitmap? {
+        if (widthPx !in 1..512 || heightPx !in 1..512) return null
+        cache.get(key)?.let { return it }
+        return runCatching {
+            val bitmap = ImageBitmap(widthPx, heightPx, ImageBitmapConfig.Argb8888)
+            drawScope.draw(
+                density = density,
+                layoutDirection = layoutDirection,
+                canvas = ComposeCanvas(bitmap),
+                size = Size(widthPx.toFloat(), heightPx.toFloat()),
+                block = render
+            )
+            cache.put(key, bitmap)
+            bitmap
+        }.getOrNull()
+    }
+}
+
 @Composable
 private fun CalendarStampCell(
     day: Int,
@@ -1551,6 +1780,7 @@ private fun CalendarStampCell(
     isLiftedForRitual: Boolean = false,
     streakVisual: CalendarDayStreakVisual? = null,
     preloadedOutlineBitmap: ImageBitmap? = null,
+    stampSize: Dp = 42.dp,
     onDayClick: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1616,8 +1846,10 @@ private fun CalendarStampCell(
     Box(
         modifier = modifier
             .height(58.dp)
-            .drawBehind {
-                if (streakVisual == null || !streakVisual.hasRibbon) return@drawBehind
+            .drawWithCache {
+                if (streakVisual == null || !streakVisual.hasRibbon) {
+                    return@drawWithCache onDrawBehind {}
+                }
                 val active = streakVisual.isCurrentActiveRun
                 val fillAlpha = when {
                     streakVisual.isShieldBridge -> if (active) (if (isDark) 0.28f else 0.20f) else (if (isDark) 0.14f else 0.10f)
@@ -1625,11 +1857,10 @@ private fun CalendarStampCell(
                     else -> if (isDark) 0.14f else 0.10f
                 }
                 val strokeAlpha = if (active) 0.70f else 0.30f
-                val leftInset = if (streakVisual.connectsLeft) 0f else 1.5.dp.toPx()
+                val leftX = if (streakVisual.connectsLeft) 0f else 1.5.dp.toPx()
                 val rightInset = if (streakVisual.connectsRight) 0f else 1.5.dp.toPx()
                 val topY = 1.dp.toPx()
                 val bottomY = size.height - 1.dp.toPx()
-                val leftX = leftInset
                 val rightX = size.width - rightInset
                 val r = 10.dp.toPx()
                 val leftCorner = if (streakVisual.connectsLeft) CornerRadius.Zero else CornerRadius(r, r)
@@ -1649,17 +1880,14 @@ private fun CalendarStampCell(
                         )
                     )
                 }
-                drawPath(path = ribbonPath, color = ribbonBaseColor.copy(alpha = fillAlpha))
-
-                // 연결되는 면에는 세로 경계선을 생략하고 위·아래와 둥근 끝 캡만 그려 하나의 매끄러운 띠로 완성
+                val fillColor = ribbonBaseColor.copy(alpha = fillAlpha)
                 val strokePx = if (active) 1.25.dp.toPx() else 0.9.dp.toPx()
                 val strokeColor = ribbonBaseColor.copy(alpha = strokeAlpha)
+                val strokeStyle = Stroke(width = strokePx)
                 val topStart = if (streakVisual.connectsLeft) leftX else leftX + r
                 val topEnd = if (streakVisual.connectsRight) rightX else rightX - r
-                drawLine(strokeColor, Offset(topStart, topY), Offset(topEnd, topY), strokeWidth = strokePx)
-                drawLine(strokeColor, Offset(topStart, bottomY), Offset(topEnd, bottomY), strokeWidth = strokePx)
-                if (!streakVisual.connectsLeft) {
-                    val leftCap = Path().apply {
+                val leftCap = if (!streakVisual.connectsLeft) {
+                    Path().apply {
                         moveTo(leftX + r, topY)
                         arcTo(
                             rect = Rect(leftX, topY, leftX + r * 2f, topY + r * 2f),
@@ -1675,10 +1903,9 @@ private fun CalendarStampCell(
                             forceMoveTo = false
                         )
                     }
-                    drawPath(leftCap, color = strokeColor, style = Stroke(width = strokePx))
-                }
-                if (!streakVisual.connectsRight) {
-                    val rightCap = Path().apply {
+                } else null
+                val rightCap = if (!streakVisual.connectsRight) {
+                    Path().apply {
                         moveTo(rightX - r, topY)
                         arcTo(
                             rect = Rect(rightX - r * 2f, topY, rightX, topY + r * 2f),
@@ -1694,7 +1921,34 @@ private fun CalendarStampCell(
                             forceMoveTo = false
                         )
                     }
-                    drawPath(rightCap, color = strokeColor, style = Stroke(width = strokePx))
+                } else null
+
+                val renderRibbon: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = {
+                    drawPath(path = ribbonPath, color = fillColor)
+                    drawLine(strokeColor, Offset(topStart, topY), Offset(topEnd, topY), strokeWidth = strokePx)
+                    drawLine(strokeColor, Offset(topStart, bottomY), Offset(topEnd, bottomY), strokeWidth = strokePx)
+                    leftCap?.let { drawPath(it, color = strokeColor, style = strokeStyle) }
+                    rightCap?.let { drawPath(it, color = strokeColor, style = strokeStyle) }
+                }
+
+                val bw = size.width.roundToInt()
+                val bh = size.height.roundToInt()
+                val bakedRibbon = CalendarRibbonBitmapCache.getOrCreate(
+                    key = "${bw}x${bh}|${streakVisual.connectsLeft}|${streakVisual.connectsRight}|${fillColor.toArgb()}|${strokeColor.toArgb()}|${strokePx.roundToInt()}",
+                    widthPx = bw,
+                    heightPx = bh,
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    render = renderRibbon
+                )
+                val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+
+                onDrawBehind {
+                    if (bakedRibbon != null) {
+                        drawImage(image = bakedRibbon, dstSize = dstSize)
+                    } else {
+                        renderRibbon()
+                    }
                 }
             }
     ) {
@@ -1703,8 +1957,7 @@ private fun CalendarStampCell(
                 .fillMaxSize()
                 .padding(1.dp)
                 .then(if (isLiftedForRitual) Modifier.graphicsLayer { alpha = 0.16f } else Modifier)
-                .clip(CalendarCellShape)
-                .then(if (cellBackground != Color.Transparent) Modifier.background(cellBackground) else Modifier)
+                .then(if (cellBackground != Color.Transparent) Modifier.background(cellBackground, CalendarCellShape) else Modifier)
                 .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, CalendarCellShape) else Modifier)
                 .clickable { onDayClick(day) }
                 .padding(horizontal = 1.dp)
@@ -1734,7 +1987,16 @@ private fun CalendarStampCell(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 1.dp, end = 1.dp)
-                        .alpha(badgeAlpha)
+                        .then(
+                            if (badgeAlpha < 1f) {
+                                Modifier.graphicsLayer {
+                                    alpha = badgeAlpha
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .then(
                             if (streakVisual.isMilestoneDay) {
                                 Modifier
@@ -1753,37 +2015,27 @@ private fun CalendarStampCell(
                     )
                 }
             }
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(43.dp)
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 0.5.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                // Maximize stamp + border inside the exact space strictly below the date number & inside the cell
-                val stampSize = minOf(maxWidth, maxHeight)
-                when {
-                    isPendingStamp -> {
-                        Text(
-                            text = "🐾",
-                            fontSize = 20.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    hasData -> {
-                        DailyHealthStampBadge(
-                            tier = tier,
-                            size = stampSize,
-                            onSelectedSurface = isSelected,
-                            tiltDegrees = tilt,
-                            preloadedOutlineBitmap = preloadedOutlineBitmap
-                        )
-                    }
-                    else -> {
-                        Spacer(Modifier.size(stampSize))
-                    }
-                }
+            if (isPendingStamp) {
+                Text(
+                    text = "🐾",
+                    fontSize = 20.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
+                )
+            } else if (hasData) {
+                val stampBottomPad = ((43.dp - stampSize) / 2f).coerceAtLeast(0.5.dp)
+                DailyHealthStampBadge(
+                    tier = tier,
+                    size = stampSize,
+                    onSelectedSurface = isSelected,
+                    tiltDegrees = tilt,
+                    preloadedOutlineBitmap = preloadedOutlineBitmap,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = stampBottomPad)
+                )
             }
         }
     }

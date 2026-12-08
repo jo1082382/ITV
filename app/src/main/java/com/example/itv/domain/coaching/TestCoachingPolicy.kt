@@ -28,25 +28,12 @@ internal object TestCoachingPolicy {
     fun naturalRestMs(isJev: Boolean): Long = if (isJev) RECOGNIZED_REST_MS else REST_MS
 
     /**
-     * Calculates required rest duration scaled by session continuous usage.
-     * In test mode: 15s (<10m), 20s (10m~25m), 30s (>=25m).
-     * In normal/Jev mode: 30s (<5m), 120s (5m~15m), 180s (15m~30m), 300s (>=30m).
+     * Calculates default required rest duration scaled by session continuous usage.
+     * In test mode: 15s (<15m), 20s (15m~30m), 30s (>=30m).
+     * In normal/Jev mode: 30s (<15m), 60s (15m~30m), 180s (>=30m).
      */
     fun calculateRestMs(isJev: Boolean, continuousUsedMs: Long = 0L): Long {
-        return if (!isJev) {
-            when {
-                continuousUsedMs >= 1500_000L -> 30_000L // 25분 이상 사용 시 30초
-                continuousUsedMs >= 600_000L -> 20_000L  // 10분 이상 사용 시 20초
-                else -> REST_MS                          // 15초
-            }
-        } else {
-            when {
-                continuousUsedMs >= 1800_000L -> 300_000L // 30분 이상 장기 사용 시 5분 휴식
-                continuousUsedMs >= 900_000L -> 180_000L  // 15분 이상 중기 사용 시 3분 휴식
-                continuousUsedMs >= 300_000L -> 120_000L  // 5분 이상 사용 시 2분 휴식
-                else -> JEV_REST_MS                       // 기본 30초 휴식 (JEV_REST_MS)
-            }
-        }
+        return RestDurationOption.defaultForUsage(continuousUsedMs).durationMs(useTestMode = !isJev)
     }
 }
 internal enum class TestMissionWake { NONE, INCOMPLETE, SUCCESS }
@@ -55,6 +42,7 @@ internal class TestRestMission {
     var startDeadline = 0L
     var startWindowMs = TestCoachingPolicy.MISSION_START_MS
     var requiredRestMs = TestCoachingPolicy.REST_MS
+    var selectedDurationOption: RestDurationOption = RestDurationOption.QUICK_30S
     var accumulatedRestMs = 0L
     var started = false
     var offAt: Long? = null
@@ -73,19 +61,26 @@ internal class TestRestMission {
         restMs: Long = TestCoachingPolicy.REST_MS,
         requireFacedown: Boolean = false,
         isStrong: Boolean = false,
-        rewardEligible: Boolean = true
+        rewardEligible: Boolean = true,
+        durationOption: RestDurationOption = RestDurationOption.QUICK_30S
     ) {
         id = value; offAt = null; pending = false; started = false
         startWindowMs = startMs
         requiredRestMs = restMs
+        selectedDurationOption = durationOption
         accumulatedRestMs = 0L
         startDeadline = now + startMs
         this.requireFacedown = requireFacedown
         this.isStrong = isStrong
         this.rewardEligible = rewardEligible
     }
+    fun updateDuration(option: RestDurationOption, restMs: Long) {
+        if (id == null || started || pending) return
+        selectedDurationOption = option
+        requiredRestMs = restMs
+    }
     fun isLate(now: Long) = false // 휴식하기 전까지는 개입이 사라지지 않고 유지됨
-    fun failStart() { id = null; offAt = null; startDeadline = 0L; accumulatedRestMs = 0L; requireFacedown = false; isStrong = false; rewardEligible = true }
+    fun failStart() { id = null; offAt = null; startDeadline = 0L; accumulatedRestMs = 0L; selectedDurationOption = RestDurationOption.QUICK_30S; requireFacedown = false; isStrong = false; rewardEligible = true }
     fun screenOff(now: Long): Boolean {
         if (id == null || pending || offAt != null) return false
         val first = !started
@@ -109,6 +104,6 @@ internal class TestRestMission {
             TestMissionWake.INCOMPLETE to totalRest
         }
     }
-    fun displayed() { pending = false; id = null; accumulatedRestMs = 0L; requireFacedown = false; isStrong = false; rewardEligible = true }
-    fun clear() { id = null; pending = false; offAt = null; accumulatedRestMs = 0L; requireFacedown = false; isStrong = false; rewardEligible = true }
+    fun displayed() { pending = false; id = null; accumulatedRestMs = 0L; selectedDurationOption = RestDurationOption.QUICK_30S; requireFacedown = false; isStrong = false; rewardEligible = true }
+    fun clear() { id = null; pending = false; offAt = null; accumulatedRestMs = 0L; selectedDurationOption = RestDurationOption.QUICK_30S; requireFacedown = false; isStrong = false; rewardEligible = true }
 }

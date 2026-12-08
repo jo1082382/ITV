@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
-import android.widget.Toast
 
 /**
  * Controls system-wide pure hardware monochrome/grayscale mode via
@@ -85,7 +84,7 @@ class GrayscaleOverlayController private constructor(private val context: Contex
 
         if (!hasPermission(context)) {
             Log.w("GrayscaleController", "WRITE_SECURE_SETTINGS not granted, redirecting to permission settings tab")
-            Toast.makeText(context, "흑백 모드를 사용하려면 권한 설정이 필요합니다. 권한 설정 탭으로 이동합니다.", Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.warning(context, "흑백 모드를 쓰려면 권한 설정이 필요해요. 권한 설정으로 이동할게요")
             openPermissionTab(context)
             return false
         }
@@ -113,7 +112,7 @@ class GrayscaleOverlayController private constructor(private val context: Contex
             true
         } catch (e: SecurityException) {
             Log.e("GrayscaleController", "WRITE_SECURE_SETTINGS security exception", e)
-            Toast.makeText(context, "흑백 모드를 사용하려면 권한 설정이 필요합니다. 권한 설정 탭으로 이동합니다.", Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.warning(context, "흑백 모드를 쓰려면 권한 설정이 필요해요. 권한 설정으로 이동할게요")
             openPermissionTab(context)
             false
         }
@@ -125,13 +124,14 @@ class GrayscaleOverlayController private constructor(private val context: Contex
      */
     fun enableWarmFilter(
         snoozeNote: String? = null,
+        forceManual: Boolean = true,
         onComplete: (() -> Unit)? = null,
     ): Boolean {
-        isManualForced = true
+        isManualForced = forceManual
 
         if (!hasPermission(context)) {
             Log.w("GrayscaleController", "WRITE_SECURE_SETTINGS not granted, redirecting to permission settings tab")
-            Toast.makeText(context, "화면 색상 모드를 사용하려면 권한 설정이 필요합니다.", Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.warning(context, "화면 색상 모드를 쓰려면 권한 설정이 필요해요")
             openPermissionTab(context)
             return false
         }
@@ -152,8 +152,8 @@ class GrayscaleOverlayController private constructor(private val context: Contex
             isGrayscaleActive = true
             isWarmFilter = true
             enabledAtWallMs = nowWall
-            persistOwnership(warm = true, manual = true, enabledAt = nowWall)
-            Log.d("GrayscaleController", "Warm blue-light filter enabled successfully")
+            persistOwnership(warm = true, manual = forceManual, enabledAt = nowWall)
+            Log.d("GrayscaleController", "Warm blue-light filter enabled successfully (forceManual=$forceManual)")
             showNotification(isAmber = true, snoozeNote = snoozeNote)
             onComplete?.invoke()
             true

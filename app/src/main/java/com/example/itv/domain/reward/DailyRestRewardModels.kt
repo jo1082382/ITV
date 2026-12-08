@@ -1,5 +1,6 @@
 package com.example.itv.domain.reward
 
+import com.example.itv.domain.coaching.RestDurationOption
 import com.example.itv.domain.records.DailyHealthTier
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -13,7 +14,9 @@ data class MissionRewardPlan(
     val boostedPointGain: Long,
     val dailyCapReached: Boolean,
     val dailyRewardCountAfter: Int,
-    val dailyRewardCap: Int = DailyRestRewardPolicy.DAILY_REWARD_CAP
+    val dailyRewardCap: Int = DailyRestRewardPolicy.DAILY_REWARD_CAP,
+    val durationBonusExp: Long = 0L,
+    val durationBonusPoints: Long = 0L,
 )
 
 /**
@@ -90,11 +93,15 @@ object DailyRestRewardPolicy {
 
     /**
      * 개입 휴식 미션 1회 완료 시 지급할 EXP·포인트를 계산합니다.
+     *
+     * 사용자가 선택한 휴식 길이([durationOption])에 따라 단순 배수가 아닌
+     * 합리적인 추가 보너스(1분 +5 EXP/+8P, 3분 +12 EXP/+20P)를 더합니다.
      */
     fun computeMissionReward(
         isStrong: Boolean,
         completedMissionsToday: Int,
-        currentLevel: Int
+        currentLevel: Int,
+        durationOption: RestDurationOption = RestDurationOption.QUICK_30S
     ): MissionRewardPlan {
         val safeTodayCount = completedMissionsToday.coerceAtLeast(0)
         if (safeTodayCount >= DAILY_REWARD_CAP) {
@@ -104,11 +111,15 @@ object DailyRestRewardPolicy {
                 boostedPointGain = 0L,
                 dailyCapReached = true,
                 dailyRewardCountAfter = safeTodayCount,
-                dailyRewardCap = DAILY_REWARD_CAP
+                dailyRewardCap = DAILY_REWARD_CAP,
+                durationBonusExp = 0L,
+                durationBonusPoints = 0L
             )
         }
-        val exp = if (isStrong) STRONG_INTERVENTION_EXP else PRE_INTERVENTION_EXP
-        val basePoints = if (isStrong) STRONG_INTERVENTION_POINTS else PRE_INTERVENTION_POINTS
+        val baseExp = if (isStrong) STRONG_INTERVENTION_EXP else PRE_INTERVENTION_EXP
+        val basePointsCore = if (isStrong) STRONG_INTERVENTION_POINTS else PRE_INTERVENTION_POINTS
+        val exp = baseExp + durationOption.bonusExp
+        val basePoints = basePointsCore + durationOption.bonusPoints
         val boostedPoints = LevelRewardPolicy.applyPointBonus(basePoints, currentLevel)
         return MissionRewardPlan(
             expGain = exp,
@@ -116,7 +127,9 @@ object DailyRestRewardPolicy {
             boostedPointGain = boostedPoints,
             dailyCapReached = false,
             dailyRewardCountAfter = safeTodayCount + 1,
-            dailyRewardCap = DAILY_REWARD_CAP
+            dailyRewardCap = DAILY_REWARD_CAP,
+            durationBonusExp = durationOption.bonusExp,
+            durationBonusPoints = durationOption.bonusPoints
         )
     }
 

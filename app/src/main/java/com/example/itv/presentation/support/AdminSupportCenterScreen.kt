@@ -3,7 +3,6 @@ package com.example.itv.presentation.support
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -41,8 +39,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -208,35 +204,28 @@ fun AdminSupportCenterScreen(
 
     if (pendingDeleteTicket != null) {
         val target = pendingDeleteTicket!!
-        AlertDialog(
-            onDismissRequest = { pendingDeleteTicket = null },
-            title = { Text("문의를 영구 삭제할까요?", fontWeight = FontWeight.Bold) },
-            text = { Text("제목: ${target.title}\nFirestore에서 해당 문의 문서가 영구 삭제됩니다.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingDeleteTicket = null
-                    scope.launch {
-                        busyTicketId = target.id
-                        SupportFirestoreRepository.deleteInquiryRemote(target.id)
-                            .onSuccess {
-                                tickets = tickets.filterNot { it.id == target.id }
-                                if (expandedId == target.id) expandedId = null
-                                statusMessage = "문의가 삭제되었습니다."
-                            }
-                            .onFailure { err ->
-                                statusMessage = "삭제 실패: ${err.message}"
-                            }
-                        busyTicketId = null
-                    }
-                }) {
-                    Text("삭제", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+        com.example.itv.presentation.components.ItvTactileConfirmDialog(
+            onDismiss = { pendingDeleteTicket = null },
+            title = "문의를 영구 삭제할까요?",
+            message = "제목: ${target.title}\nFirestore에서 해당 문의 문서가 영구 삭제돼요.",
+            confirmLabel = "삭제",
+            confirmDestructive = true,
+            onConfirm = {
+                pendingDeleteTicket = null
+                scope.launch {
+                    busyTicketId = target.id
+                    SupportFirestoreRepository.deleteInquiryRemote(target.id)
+                        .onSuccess {
+                            tickets = tickets.filterNot { it.id == target.id }
+                            if (expandedId == target.id) expandedId = null
+                            statusMessage = "문의를 삭제했어요."
+                        }
+                        .onFailure { err ->
+                            statusMessage = "삭제하지 못했어요: ${err.message}"
+                        }
+                    busyTicketId = null
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteTicket = null }) {
-                    Text("취소", color = ItvGreen)
-                }
-            },
+            }
         )
     }
 
@@ -244,39 +233,25 @@ fun AdminSupportCenterScreen(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "관리자 고객센터",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            color = ItvGreen,
-                        )
-                        if (pendingCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFFC8433A),
-                            ) {
-                                Text(
-                                    text = "대기 $pendingCount",
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                )
-                            }
+            com.example.itv.presentation.components.ItvSubScreenTopBar(
+                title = "관리자 고객센터",
+                onNavigateBack = onNavigateBack,
+                titleBadge = if (pendingCount > 0) {
+                    {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFC8433A),
+                        ) {
+                            Text(
+                                text = "대기 $pendingCount",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
                         }
                     }
-                },
-                navigationIcon = {
-                    TextButton(onClick = onNavigateBack) {
-                        Text("‹ 뒤로", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ItvGreen)
-                    }
-                },
+                } else null,
                 actions = {
                     val activeBusy = if (selectedSection == AdminSectionTab.SURVEYS) surveyLoading else isLoading
                     TextButton(onClick = { reload() }, enabled = !activeBusy) {
@@ -286,10 +261,7 @@ fun AdminSupportCenterScreen(
                             color = ItvGreen,
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+                }
             )
         },
     ) { innerPadding ->
@@ -519,7 +491,7 @@ fun AdminSupportCenterScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             TextButton(onClick = {
                                                 copyToClipboard(context, "Firebase UID", myUid)
-                                                Toast.makeText(context, "UID를 복사했습니다.", Toast.LENGTH_SHORT).show()
+                                                com.example.itv.presentation.components.ItvToast.info(context, "UID를 복사했어요")
                                             }) {
                                                 Text("내 UID 복사", color = ItvGreen, fontWeight = FontWeight.Bold)
                                             }
@@ -586,7 +558,7 @@ fun AdminSupportCenterScreen(
                                     },
                                     onCopyDiagnostics = { text ->
                                         copyToClipboard(context, "ITV 진단 정보", text)
-                                        Toast.makeText(context, "진단 정보를 복사했습니다.", Toast.LENGTH_SHORT).show()
+                                        com.example.itv.presentation.components.ItvToast.info(context, "진단 정보를 복사했어요")
                                     },
                                     onSubmitReply = { replyText ->
                                         scope.launch {

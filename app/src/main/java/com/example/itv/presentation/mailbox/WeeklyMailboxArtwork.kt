@@ -1,5 +1,6 @@
 package com.example.itv.presentation.mailbox
 
+import android.util.LruCache
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -16,10 +17,14 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -29,13 +34,46 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.itv.presentation.components.ItvInkBorder
 import com.example.itv.presentation.components.ItvInkShadow
 import com.example.itv.presentation.components.LocalDarkTheme
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private object WoodenMailboxBitmapCache {
+    private val cache = LruCache<String, ImageBitmap>(8)
+    private val drawScope = CanvasDrawScope()
+
+    fun get(key: String): ImageBitmap? = cache.get(key)
+
+    fun getOrCreate(
+        key: String,
+        widthPx: Int,
+        heightPx: Int,
+        density: androidx.compose.ui.unit.Density,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        render: DrawScope.() -> Unit
+    ): ImageBitmap? {
+        if (widthPx !in 1..512 || heightPx !in 1..512) return null
+        cache.get(key)?.let { return it }
+        return runCatching {
+            val bitmap = ImageBitmap(widthPx, heightPx, ImageBitmapConfig.Argb8888)
+            drawScope.draw(
+                density = density,
+                layoutDirection = layoutDirection,
+                canvas = Canvas(bitmap),
+                size = Size(widthPx.toFloat(), heightPx.toFloat()),
+                block = render
+            )
+            cache.put(key, bitmap)
+            bitmap
+        }.getOrNull()
+    }
+}
 
 // Precomputed unit-circle scalloped wax seal vertex tables (zero sin/cos during draw frames)
 private const val BACK_WAX_STEPS = 40
@@ -134,35 +172,37 @@ internal fun PawSealedEnvelopeArt(
     letterSlideProgressProvider: (() -> Float)? = null,
 ) {
     val isDark = LocalDarkTheme.current
-    val inkColor = ItvInkBorder
+    val inkColor = if (isDark) Color(0xFF47372B) else ItvInkBorder
     val shadowColor = ItvInkShadow
 
+    // 다크 모드에서도 어두운 배경(#1D2C23)과 뚜렷이 구별되도록 따뜻한 크림/양피지 봉투 톤을 유지합니다.
+    // (펼쳐진 편지지 본문은 WeeklyMailboxOverlay의 다크 테마를 그대로 유지)
     val paperBase = when {
-        isDark && isRead -> Color(0xFF233028)
-        isDark -> Color(0xFF2A3830)
+        isDark && isRead -> Color(0xFFD7C9B3)
+        isDark -> Color(0xFFF2E6D2)
         isRead -> Color(0xFFF3ECE0)
         else -> Color(0xFFFFFBF2)
     }
-    val paperInterior = if (isDark) Color(0xFF19231D) else Color(0xFFE7DAC6)
+    val paperInterior = if (isDark) Color(0xFFC4B399) else Color(0xFFE7DAC6)
     val paperLowerFold = when {
-        isDark && isRead -> Color(0xFF1D2821)
-        isDark -> Color(0xFF233028)
+        isDark && isRead -> Color(0xFFC8B89F)
+        isDark -> Color(0xFFE5D6BE)
         isRead -> Color(0xFFE9DFCE)
         else -> Color(0xFFF5EBDC)
     }
     val flapFrontFill = when {
-        isDark && isRead -> Color(0xFF28372E)
-        isDark -> Color(0xFF314238)
+        isDark && isRead -> Color(0xFFE1D4BF)
+        isDark -> Color(0xFFF8EFE0)
         isRead -> Color(0xFFF7F0E4)
         else -> Color(0xFFFFFDF8)
     }
-    val flapInsideFill = if (isDark) Color(0xFF212E26) else Color(0xFFEEE3D1)
-    val letterSheetFill = if (isDark) Color(0xFF1B2921) else Color(0xFFFFFEF9)
-    val letterLineColor = if (isDark) Color(0xFF476452) else Color(0xFFCBBBA4)
-    val flapShadowColor = if (isDark) Color(0x44000000) else Color(0x1C3A2E25)
+    val flapInsideFill = if (isDark) Color(0xFFDCCBB0) else Color(0xFFEEE3D1)
+    val letterSheetFill = if (isDark) Color(0xFFFCF6EB) else Color(0xFFFFFEF9)
+    val letterLineColor = if (isDark) Color(0xFFB5A288) else Color(0xFFCBBBA4)
+    val flapShadowColor = if (isDark) Color(0x283A2E25) else Color(0x1C3A2E25)
 
-    val waxOuter = if (isDark) Color(0xFFD3564C) else Color(0xFFC8433A)
-    val waxInner = if (isDark) Color(0xFFB54138) else Color(0xFFAC332B)
+    val waxOuter = if (isDark) Color(0xFFD65349) else Color(0xFFC8433A)
+    val waxInner = if (isDark) Color(0xFFB83E35) else Color(0xFFAC332B)
     val pawEmboss = Color(0xFFFFEFE6)
 
     Box(
@@ -241,10 +281,10 @@ internal fun PawSealedEnvelopeArt(
                 val strokeSealRim = Stroke(width = strokeW * 0.65f, join = StrokeJoin.Round)
                 val strokeSealInner = Stroke(width = strokeW * 0.65f * 0.7f)
 
-                val creaseColor = inkColor.copy(alpha = if (isDark) 0.55f else 0.30f)
+                val creaseColor = inkColor.copy(alpha = if (isDark) 0.36f else 0.30f)
                 val vCutColor = inkColor.copy(alpha = 0.62f)
-                val rimOutlineColor = inkColor.copy(alpha = if (isDark) 0.55f else 0.42f)
-                val envShadowColor = shadowColor.copy(alpha = if (isDark) 0.55f else 0.26f)
+                val rimOutlineColor = inkColor.copy(alpha = if (isDark) 0.48f else 0.42f)
+                val envShadowColor = if (isDark) Color(0x70000000) else shadowColor.copy(alpha = 0.26f)
                 val flapSpan = envH * 0.52f
                 val sealRadius = envH * 0.255f
 
@@ -461,23 +501,25 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
 ) {
     val isDark = LocalDarkTheme.current
     val inkColor = ItvInkBorder
+    val envelopeInkColor = if (isDark) Color(0xFF47372B) else ItvInkBorder
     val shadowColor = ItvInkShadow
 
-    val paperBase = if (isDark) Color(0xFF2A3830) else Color(0xFFFFFBF2)
-    val paperInterior = if (isDark) Color(0xFF19231D) else Color(0xFFE7DAC6)
-    val paperLowerFold = if (isDark) Color(0xFF233028) else Color(0xFFF5EBDC)
-    val flapFrontFill = if (isDark) Color(0xFF314238) else Color(0xFFFFFDF8)
-    val flapInsideFill = if (isDark) Color(0xFF212E26) else Color(0xFFEEE3D1)
+    // 봉투는 다크 모드 배경에서도 잘 보이도록 밝은 크림 톤을 유지하고, 펼쳐지는 편지지 본문은 다크 모드를 그대로 유지합니다.
+    val paperBase = if (isDark) Color(0xFFF2E6D2) else Color(0xFFFFFBF2)
+    val paperInterior = if (isDark) Color(0xFFC4B399) else Color(0xFFE7DAC6)
+    val paperLowerFold = if (isDark) Color(0xFFE5D6BE) else Color(0xFFF5EBDC)
+    val flapFrontFill = if (isDark) Color(0xFFF8EFE0) else Color(0xFFFFFDF8)
+    val flapInsideFill = if (isDark) Color(0xFFDCCBB0) else Color(0xFFEEE3D1)
 
     val stationeryFill = if (isDark) Color(0xFF17221C) else Color(0xFFFFFCF5)
     val foldedBackFill = if (isDark) Color(0xFF213028) else Color(0xFFF3EAD9)
     val letterLineColor = if (isDark) Color(0xFF476452) else Color(0xFFCBBBA4)
     val cardGhostFill = if (isDark) Color(0xFF1E2E25) else Color(0xFFF3F8F4)
     val creaseLineColor = if (isDark) Color(0x55000000) else Color(0x283A2E25)
-    val flapShadowColor = if (isDark) Color(0x44000000) else Color(0x1C3A2E25)
+    val flapShadowColor = if (isDark) Color(0x283A2E25) else Color(0x1C3A2E25)
 
-    val waxOuter = if (isDark) Color(0xFFD3564C) else Color(0xFFC8433A)
-    val waxInner = if (isDark) Color(0xFFB54138) else Color(0xFFAC332B)
+    val waxOuter = if (isDark) Color(0xFFD65349) else Color(0xFFC8433A)
+    val waxInner = if (isDark) Color(0xFFB83E35) else Color(0xFFAC332B)
     val pawEmboss = Color(0xFFFFEFE6)
 
     Box(
@@ -654,7 +696,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                         drawPath(path = rightSidePocket, color = paperBase.copy(alpha = envAlpha))
                         drawPath(path = bottomPocket, color = paperLowerFold.copy(alpha = envAlpha))
 
-                        val creaseColor = inkColor.copy(alpha = (if (isDark) 0.55f else 0.30f) * envAlpha)
+                        val creaseColor = envelopeInkColor.copy(alpha = (if (isDark) 0.36f else 0.30f) * envAlpha)
                         drawLine(
                             color = creaseColor,
                             start = Offset(envLeft + envH * 0.06f, envBottom - envH * 0.04f),
@@ -670,7 +712,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                             cap = StrokeCap.Round,
                         )
                         if (clampedOpen > 0.08f) {
-                            val vCol = inkColor.copy(alpha = 0.62f * envAlpha)
+                            val vCol = envelopeInkColor.copy(alpha = 0.62f * envAlpha)
                             drawLine(
                                 color = vCol,
                                 start = Offset(envLeft + strokeW * 0.3f, envTop + envH * 0.05f),
@@ -693,7 +735,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                         uBorderPath.lineTo(envRight - cornerR, envBottom)
                         uBorderPath.quadraticTo(envRight, envBottom, envRight, envBottom - cornerR)
                         uBorderPath.lineTo(envRight, envTop + envH * 0.045f)
-                        drawPath(path = uBorderPath, color = inkColor.copy(alpha = envAlpha), style = strokeMain)
+                        drawPath(path = uBorderPath, color = envelopeInkColor.copy(alpha = envAlpha), style = strokeMain)
                     }
 
                     // --- ENVELOPE LAYERS ---
@@ -703,7 +745,9 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                         val flapTipY = envTop + cosA * flapSpan
 
                         drawRoundRect(
-                            color = shadowColor.copy(alpha = (if (isDark) 0.55f else 0.26f) * envAlpha),
+                            color = (if (isDark) Color(0x70000000) else shadowColor.copy(alpha = 0.26f)).let { base ->
+                                base.copy(alpha = base.alpha * envAlpha)
+                            },
                             topLeft = Offset(envLeft + strokeW * 1.15f, envTop + strokeW * 1.4f),
                             size = Size(envW, envH),
                             cornerRadius = corner,
@@ -718,7 +762,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                                 drawPath(path = backWaxPath, color = waxOuter.copy(alpha = envAlpha))
                                 drawPath(
                                     path = backWaxPath,
-                                    color = inkColor.copy(alpha = (if (isDark) 0.55f else 0.42f) * envAlpha),
+                                    color = envelopeInkColor.copy(alpha = (if (isDark) 0.48f else 0.42f) * envAlpha),
                                     style = strokeSealRim,
                                 )
                             }
@@ -729,7 +773,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                             openFlapPath.lineTo(envRight - strokeW * 0.2f, envTop + envH * 0.045f)
                             openFlapPath.close()
                             drawPath(path = openFlapPath, color = flapInsideFill.copy(alpha = envAlpha))
-                            drawPath(path = openFlapPath, color = inkColor.copy(alpha = 0.88f * envAlpha), style = strokeFlapOpen)
+                            drawPath(path = openFlapPath, color = envelopeInkColor.copy(alpha = 0.88f * envAlpha), style = strokeFlapOpen)
                         }
 
                         drawRoundRect(
@@ -745,7 +789,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                         topRimPath.quadraticTo(envRight, envTop, envRight, envTop + envH * 0.055f)
                         drawPath(
                             path = topRimPath,
-                            color = inkColor.copy(alpha = (if (clampedOpen >= 0.5f) 0.45f else 1f) * envAlpha),
+                            color = envelopeInkColor.copy(alpha = (if (clampedOpen >= 0.5f) 0.45f else 1f) * envAlpha),
                             style = strokeMain,
                         )
 
@@ -774,7 +818,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                             flapPath.lineTo(envRight - cornerR * 0.35f, envTop + strokeW * 0.15f)
                             flapPath.close()
                             drawPath(path = flapPath, color = flapFrontFill.copy(alpha = envAlpha))
-                            drawPath(path = flapPath, color = inkColor.copy(alpha = 0.88f * envAlpha), style = strokeFlapClosed)
+                            drawPath(path = flapPath, color = envelopeInkColor.copy(alpha = 0.88f * envAlpha), style = strokeFlapClosed)
 
                             val sealCenter = Offset(centerX, flapTipY - envH * 0.01f)
                             val verticalSquash = cosA.coerceIn(0.18f, 1f)
@@ -787,7 +831,7 @@ internal fun EnvelopeUnsealAndUnfoldCanvas(
                                     waxOuter = waxOuter.copy(alpha = envAlpha),
                                     waxInner = waxInner.copy(alpha = envAlpha),
                                     pawColor = pawEmboss.copy(alpha = envAlpha),
-                                    rimOutline = inkColor.copy(alpha = (if (isDark) 0.55f else 0.42f) * envAlpha),
+                                    rimOutline = envelopeInkColor.copy(alpha = (if (isDark) 0.48f else 0.42f) * envAlpha),
                                     rimStroke = strokeSealRim,
                                     innerRimStroke = strokeSealInner,
                                 )
@@ -1145,10 +1189,19 @@ internal fun WoodenMailboxArt(
             .semantics {
                 contentDescription = if (hasUnread) "새 편지가 끼워져 있는 우드 우편함" else "닫힌 우드 우편함"
             }
-            .graphicsLayer()
             .drawWithCache {
                 val w = size.width
                 val h = size.height
+                val bw = w.roundToInt()
+                val bh = h.roundToInt()
+                val cacheKey = "mailbox|$hasUnread|$isDark|${bw}x${bh}"
+                val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+                val preCached = WoodenMailboxBitmapCache.get(cacheKey)
+                if (preCached != null) {
+                    return@drawWithCache onDrawBehind {
+                        drawImage(image = preCached, dstSize = dstSize)
+                    }
+                }
                 val u = size.minDimension
                 val sw = (u * 0.044f).coerceIn(1.35f, 3.2f)
                 val k = 0.5523f
@@ -1350,7 +1403,7 @@ internal fun WoodenMailboxArt(
                     }
                 }
 
-                onDrawBehind {
+                val renderMailbox: DrawScope.() -> Unit = {
                     // 1. Post & grass
                     drawRoundRect(color = postWood, topLeft = postTopLeft, size = postSize, cornerRadius = postCorner)
                     drawRoundRect(color = ink, topLeft = postTopLeft, size = postSize, cornerRadius = postCorner, style = strokePost)
@@ -1506,6 +1559,23 @@ internal fun WoodenMailboxArt(
                             strokeWidth = (handleH * 0.32f).coerceAtLeast(1f),
                             cap = StrokeCap.Round,
                         )
+                    }
+                }
+
+                val baked = WoodenMailboxBitmapCache.getOrCreate(
+                    key = cacheKey,
+                    widthPx = bw,
+                    heightPx = bh,
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    render = renderMailbox
+                )
+
+                onDrawBehind {
+                    if (baked != null) {
+                        drawImage(image = baked, dstSize = dstSize)
+                    } else {
+                        renderMailbox()
                     }
                 }
             }

@@ -1,7 +1,6 @@
 package com.example.itv.presentation.jev
 
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -26,14 +25,20 @@ import com.example.itv.domain.coaching.CharacterIntensity
 import com.example.itv.domain.coaching.CoachingTone
 import com.example.itv.domain.coaching.InterventionReasonResolver
 import com.example.itv.domain.coaching.KoreanTextWrapUtils
+import com.example.itv.domain.coaching.MissionSelectionContext
 import com.example.itv.domain.coaching.ReasonBadge
+import com.example.itv.domain.coaching.RestDurationOption
+import com.example.itv.domain.coaching.RestMissionCatalog
 import com.example.itv.domain.coaching.UsageWeightTier
+import com.example.itv.domain.coaching.UserPosture
 import com.example.itv.domain.jev.JevCandidatePolicy
 import com.example.itv.domain.jev.JevContext
 import com.example.itv.domain.jev.JevSettings
+import com.example.itv.domain.reward.DailyRestRewardPolicy
 import com.example.itv.infrastructure.coaching.UserCoachingSettingsStore
 import com.example.itv.infrastructure.observation.AmbientSnapshot
 import com.example.itv.infrastructure.observation.BedtimePhase
+import com.example.itv.infrastructure.observation.InferredAppCategory
 import com.example.itv.infrastructure.observation.LightAndBrightnessTracker
 import com.example.itv.infrastructure.observation.SessionAppCategory
 import com.example.itv.infrastructure.observation.UserEnvironmentState
@@ -412,10 +417,12 @@ internal fun InterventionContextBubbleTestPage(
     var longformChainCount by rememberSaveable { mutableIntStateOf(0) }
     var returns10m by rememberSaveable { mutableIntStateOf(0) }
 
-    // 4. 말풍선 미리보기 · 오버레이 옵션 · 하단 설정 탭 (0=사용시간, 1=조도/취침, 2=과몰입/상세)
+    // 4. 말풍선 미리보기 · 휴식 시간 선택 미리보기 · 오버레이 옵션 · 하단 설정 탭
     var previewIntensityOrdinal by rememberSaveable { mutableIntStateOf(CharacterIntensity.NORMAL.ordinal) }
     var previewToneOrdinal by rememberSaveable { mutableIntStateOf(userCoachingSettings.tone.ordinal) }
     var speechSeed by rememberSaveable { mutableIntStateOf(0) }
+    var missionSeed by rememberSaveable { mutableIntStateOf(0) }
+    var previewDurationOrdinal by rememberSaveable { mutableIntStateOf(RestDurationOption.QUICK_30S.ordinal) }
     var overlayDelaySec by rememberSaveable { mutableIntStateOf(0) }
     var activeControlTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -546,7 +553,7 @@ internal fun InterventionContextBubbleTestPage(
 
     fun launchOverlay(intensity: CharacterIntensity) {
         if (!Settings.canDrawOverlays(context)) {
-            Toast.makeText(context, "다른 앱 위에 표시(오버레이) 권한을 먼저 허용해 주세요.", Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.warning(context, "다른 앱 위에 표시 권한을 먼저 허용해 주세요")
             return
         }
         val delayMs = overlayDelaySec * 1000L
@@ -556,7 +563,7 @@ internal fun InterventionContextBubbleTestPage(
             CharacterIntensity.STRONG -> "강한 개입"
         }
         if (delayMs > 0L) {
-            Toast.makeText(context, "3초 뒤 설정한 말풍선으로 ${label}이 뜹니다. 다른 앱으로 전환해보세요!", Toast.LENGTH_SHORT).show()
+            com.example.itv.presentation.components.ItvToast.info(context, "3초 뒤 설정한 말풍선으로 ${label}이 떠요. 다른 앱으로 전환해 보세요")
         }
         CoachingMonitorService.triggerTest(
             context = context,
@@ -779,6 +786,174 @@ internal fun InterventionContextBubbleTestPage(
                 }
             }
 
+            // '쉬기' 선택 직후 원탭 휴식 시간(30초 / 1분 / 3분) · 맞춤 미션 미리보기
+            val selectedDuration = RestDurationOption.entries.getOrElse(previewDurationOrdinal) {
+                RestDurationOption.QUICK_30S
+            }
+            val isStrongPreview = selectedIntensity == CharacterIntensity.STRONG
+            val simulatedMissionContext = remember(built, isStrongPreview) {
+                val activeCat = built.activeCategory
+                val inferredCategory = when (activeCat) {
+                    InterventionTestCategory.GAME -> InferredAppCategory.GAME
+                    InterventionTestCategory.YOUTUBE_SHORTS,
+                    InterventionTestCategory.INSTAGRAM_REELS,
+                    InterventionTestCategory.FEED_SNS -> InferredAppCategory.COMMUNITY_SNS
+                    InterventionTestCategory.YOUTUBE_LONGFORM -> InferredAppCategory.VIDEO_MEDIA
+                    InterventionTestCategory.WEB_GENERAL -> InferredAppCategory.BROWSER_SEARCH
+                    InterventionTestCategory.DOC_MESSENGER -> InferredAppCategory.DOCUMENT
+                }
+                val posture = if (built.ambient.isBedtimeCandidate || built.ambient.effectiveDarkRoom) {
+                    UserPosture.LYING_DOWN
+                } else {
+                    UserPosture.SITTING_OR_STANDING
+                }
+                MissionSelectionContext(
+                    appCategory = inferredCategory,
+                    isShortform = activeCat == InterventionTestCategory.YOUTUBE_SHORTS ||
+                        activeCat == InterventionTestCategory.INSTAGRAM_REELS,
+                    isLongform = activeCat == InterventionTestCategory.YOUTUBE_LONGFORM,
+                    isGame = activeCat == InterventionTestCategory.GAME,
+                    isStationary = built.ambient.isStationary,
+                    isDarkOrBedtime = built.ambient.isBedtimeCandidate || built.ambient.effectiveDarkRoom,
+                    continuousUsedMs = built.jevContext.continuousMs,
+                    currentHour = built.simulatedLocalTime.hour,
+                    posture = posture
+                )
+            }
+            val previewDurationOptions = remember(simulatedMissionContext, isStrongPreview, missionSeed) {
+                RestMissionCatalog.pickOptionsByDuration(
+                    posture = simulatedMissionContext.posture,
+                    isStrong = isStrongPreview,
+                    context = simulatedMissionContext,
+                    random = Random(20261208 + missionSeed * 131 + simulatedMissionContext.hashCode())
+                )
+            }
+            val activeMissionPreview = previewDurationOptions[selectedDuration]
+            val previewRewardPlan = remember(isStrongPreview, selectedDuration) {
+                DailyRestRewardPolicy.computeMissionReward(
+                    isStrong = isStrongPreview,
+                    completedMissionsToday = 0,
+                    currentLevel = 1,
+                    durationOption = selectedDuration
+                )
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFFF4FBF6),
+                border = BorderStroke(1.2.dp, ItvGreen.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "⏱ '쉬기' 선택 시 휴식 시간 · 맞춤 미션 미리보기",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = ItvGreen
+                        )
+                        TextButton(
+                            onClick = { missionSeed++ },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp)
+                        ) {
+                            Text("다른 미션", fontSize = 11.sp)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RestDurationOption.entries.forEach { option ->
+                            val isSelectedOption = option == selectedDuration
+                            Surface(
+                                onClick = { previewDurationOrdinal = option.ordinal },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (isSelectedOption) ItvMint else Color.White,
+                                border = BorderStroke(
+                                    width = if (isSelectedOption) 1.6.dp else 1.dp,
+                                    color = if (isSelectedOption) ItvGreen else ItvLine
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isSelectedOption) ItvGreen else Color(0xFF182216),
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = option.shortCaption,
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF5C6C5F),
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = option.bonusBadge,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (option.bonusExp > 0L) Color(0xFF1E7E46) else Color(0xFF6B7280),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (activeMissionPreview != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${activeMissionPreview.category} · ${activeMissionPreview.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF182216),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "+${previewRewardPlan.expGain} EXP · +${previewRewardPlan.basePointGain}P",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ItvGreen
+                                )
+                            }
+                            Text(
+                                text = KoreanTextWrapUtils.preventAwkwardWrap(activeMissionPreview.action),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF475569),
+                                lineHeight = 16.sp
+                            )
+                            if (activeMissionPreview.isFacedownRequired) {
+                                Text(
+                                    text = "강한 개입 모드: 스마트폰 화면을 바닥으로 엎어두면 휴식이 측정돼요",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 바로 실행 바: 오버레이 띄우기 (약/보통/강) + 즉시/3초 토글
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -973,7 +1148,7 @@ internal fun InterventionContextBubbleTestPage(
                             baseBedtimeMinute = liveSnap.estimatedBedtimeMinute!!
                         }
                         liveSnap.bedtimeDistanceMinutes?.let { bedtimeOffsetMin = it.coerceIn(-480, 240) }
-                        Toast.makeText(context, "기기 실측 조도·추정 취침을 불러왔습니다.", Toast.LENGTH_SHORT).show()
+                        com.example.itv.presentation.components.ItvToast.success(context, "기기 실측 조도와 추정 취침 시각을 불러왔어요")
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier.height(28.dp)

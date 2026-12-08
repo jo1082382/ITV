@@ -4,7 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
+import com.example.itv.presentation.components.ItvTactileConfirmDialog
+import com.example.itv.presentation.components.ItvToast
+import com.example.itv.presentation.components.ItvToastTone
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -48,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -108,47 +111,58 @@ internal fun FriendsHeaderIcon(
     modifier: Modifier = Modifier,
     hasAlert: Boolean = false
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = w * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val stroke = Stroke(width = w * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val rightTint = tint.copy(alpha = 0.88f)
+            val leftBody = Path().apply {
+                moveTo(w * 0.14f, h * 0.80f)
+                quadraticTo(w * 0.16f, h * 0.56f, w * 0.37f, h * 0.56f)
+                quadraticTo(w * 0.58f, h * 0.56f, w * 0.60f, h * 0.80f)
+            }
+            val rightBody = Path().apply {
+                moveTo(w * 0.57f, h * 0.58f)
+                quadraticTo(w * 0.71f, h * 0.56f, w * 0.84f, h * 0.68f)
+                lineTo(w * 0.87f, h * 0.80f)
+            }
+            val leftHeadCenter = Offset(w * 0.37f, h * 0.34f)
+            val leftHeadRadius = w * 0.145f
+            val rightHeadCenter = Offset(w * 0.69f, h * 0.38f)
+            val rightHeadRadius = w * 0.125f
+            val alertCenter = Offset(w * 0.54f, h * 0.17f)
+            val alertRadius = w * 0.068f
 
-        // 왼쪽(메인) 친구 머리 + 어깨
-        drawCircle(
-            color = tint,
-            radius = w * 0.145f,
-            center = Offset(w * 0.37f, h * 0.34f),
-            style = stroke
-        )
-        val leftBody = Path().apply {
-            moveTo(w * 0.14f, h * 0.80f)
-            quadraticTo(w * 0.16f, h * 0.56f, w * 0.37f, h * 0.56f)
-            quadraticTo(w * 0.58f, h * 0.56f, w * 0.60f, h * 0.80f)
-        }
-        drawPath(leftBody, color = tint, style = stroke)
+            onDrawBehind {
+                // 왼쪽(메인) 친구 머리 + 어깨
+                drawCircle(
+                    color = tint,
+                    radius = leftHeadRadius,
+                    center = leftHeadCenter,
+                    style = stroke
+                )
+                drawPath(leftBody, color = tint, style = stroke)
 
-        // 오른쪽 친구 머리 + 어깨
-        drawCircle(
-            color = tint.copy(alpha = 0.88f),
-            radius = w * 0.125f,
-            center = Offset(w * 0.69f, h * 0.38f),
-            style = stroke
-        )
-        val rightBody = Path().apply {
-            moveTo(w * 0.57f, h * 0.58f)
-            quadraticTo(w * 0.71f, h * 0.56f, w * 0.84f, h * 0.68f)
-            lineTo(w * 0.87f, h * 0.80f)
-        }
-        drawPath(rightBody, color = tint.copy(alpha = 0.88f), style = stroke)
+                // 오른쪽 친구 머리 + 어깨
+                drawCircle(
+                    color = rightTint,
+                    radius = rightHeadRadius,
+                    center = rightHeadCenter,
+                    style = stroke
+                )
+                drawPath(rightBody, color = rightTint, style = stroke)
 
-        if (hasAlert) {
-            drawCircle(
-                color = Color(0xFFE07A2F),
-                radius = w * 0.068f,
-                center = Offset(w * 0.54f, h * 0.17f)
-            )
+                if (hasAlert) {
+                    drawCircle(
+                        color = Color(0xFFE07A2F),
+                        radius = alertRadius,
+                        center = alertCenter
+                    )
+                }
+            }
         }
-    }
+    )
 }
 
 /**
@@ -426,17 +440,24 @@ internal fun FriendStreakHomeCard(
 
                 // Friends Preview List
                 when {
-                    socialState.isLoading && socialState.friends.isEmpty() && myCode == null -> {
-                        Box(
+                    socialState.isLoading && socialState.friends.isEmpty() -> {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.2.dp,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
                                 color = ItvGreen
+                            )
+                            Text(
+                                text = "친구 목록 불러오는 중...",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = subInk
                             )
                         }
                     }
@@ -491,7 +512,11 @@ internal fun FriendStreakHomeCard(
                                                 friendName = friendName
                                             )
                                             val toastText = res.getOrElse { it.message ?: "똑똑을 보내지 못했어요." }
-                                            Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+                                            ItvToast.show(
+                                                context = context,
+                                                message = toastText,
+                                                tone = if (res.isSuccess) ItvToastTone.SUCCESS else ItvToastTone.WARNING
+                                            )
                                         }
                                     },
                                     nowMs = homeNowMs
@@ -525,7 +550,11 @@ internal fun FriendStreakHomeCard(
                 scope.launch {
                     val res = FriendStreakRepository.sendNudge(target.friendship.pairId, msg)
                     val toastText = res.getOrElse { it.message ?: "응원을 보내지 못했어요." }
-                    Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+                    ItvToast.show(
+                        context = context,
+                        message = toastText,
+                        tone = if (res.isSuccess) ItvToastTone.SUCCESS else ItvToastTone.WARNING
+                    )
                 }
             },
             onDismiss = { nudgeTarget = null }
@@ -1129,12 +1158,20 @@ internal fun FriendTogetherDialog(
                     modifier = Modifier.size(32.dp)
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (socialState.isLoading) "…" else "↻",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = subInk
-                        )
+                        if (socialState.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = ItvGreen
+                            )
+                        } else {
+                            Text(
+                                text = "↻",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = subInk
+                            )
+                        }
                     }
                 }
             }
@@ -1285,6 +1322,42 @@ internal fun FriendTogetherDialog(
                     }
                 }
 
+                val isInitialLoading = socialState.isLoading ||
+                    (autoRefreshOnOpen && socialState.lastSyncedAtMs == 0L && socialState.errorMessage == null)
+                val showInlineRefreshBanner = socialState.isLoading && when (selectedTab) {
+                    0 -> socialState.friends.isNotEmpty()
+                    1 -> socialState.myProfile?.friendCode != null
+                    2 -> socialState.incomingRequests.isNotEmpty() || socialState.outgoingRequests.isNotEmpty()
+                    else -> true
+                }
+                if (showInlineRefreshBanner) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = ItvGreen.copy(alpha = if (isDark) 0.16f else 0.09f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.8.dp,
+                                color = ItvGreen
+                            )
+                            Text(
+                                text = "친구 정보를 불러오는 중...",
+                                fontSize = 11.4.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDark) Color(0xFF9EE6B6) else ItvGreen
+                            )
+                        }
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1340,7 +1413,14 @@ internal fun FriendTogetherDialog(
                                 }
                             }
 
-                            if (socialState.friends.isEmpty()) {
+                            if (socialState.friends.isEmpty() && isInitialLoading) {
+                                FriendLoadingPlaceholder(
+                                    title = "친구 목록을 불러오는 중...",
+                                    subtitle = "함께하는 친구와 오늘 스탬프 현황을 가져오고 있어요.",
+                                    textInk = textInk,
+                                    subInk = subInk
+                                )
+                            } else if (socialState.friends.isEmpty()) {
                                 EmptyFriendPlaceholder(
                                     title = "아직 함께하는 친구가 없어요",
                                     subtitle = "'친구 추가' 탭에서 친구 코드를 입력하거나 내 초대 링크를 보내보세요.",
@@ -1443,13 +1523,32 @@ internal fun FriendTogetherDialog(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text("내 친구 코드 공유하기", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = textInk)
-                                    Text(
-                                        text = myCode ?: "코드 생성 중...",
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 2.sp,
-                                        color = ItvGreen
-                                    )
+                                    if (myCode != null) {
+                                        Text(
+                                            text = myCode,
+                                            fontSize = 22.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 2.sp,
+                                            color = ItvGreen
+                                        )
+                                    } else {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = ItvGreen
+                                            )
+                                            Text(
+                                                text = "내 친구 코드 불러오는 중...",
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ItvGreen
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "카카오·구글·네이버 어떤 계정으로 로그인했든 코드나 링크로 바로 연결돼요. 수면 시각·앱 사용 내역은 공유되지 않습니다.",
                                         fontSize = 11.sp,
@@ -1567,7 +1666,14 @@ internal fun FriendTogetherDialog(
                             }
                         }
                         2 -> {
-                            if (socialState.incomingRequests.isEmpty() && socialState.outgoingRequests.isEmpty()) {
+                            if (socialState.incomingRequests.isEmpty() && socialState.outgoingRequests.isEmpty() && isInitialLoading) {
+                                FriendLoadingPlaceholder(
+                                    title = "친구 요청을 불러오는 중...",
+                                    subtitle = "받은 요청과 보낸 요청을 확인하고 있어요.",
+                                    textInk = textInk,
+                                    subInk = subInk
+                                )
+                            } else if (socialState.incomingRequests.isEmpty() && socialState.outgoingRequests.isEmpty()) {
                                 EmptyFriendPlaceholder(
                                     title = "대기 중인 친구 요청이 없어요",
                                     subtitle = "친구가 요청을 보내면 여기에서 바로 수락할 수 있어요.",
@@ -1676,30 +1782,21 @@ internal fun FriendTogetherDialog(
 
     removeTarget?.let { target ->
         val name = target.friendProfile?.displayName ?: "친구"
-        AlertDialog(
-            onDismissRequest = { removeTarget = null },
-            title = { Text("친구 해제") },
-            text = { Text("${name}님과의 함께 스트릭 연결을 해제할까요? (개인 기록과 개인 스트릭은 그대로 유지돼요)") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val pairId = target.friendship.pairId
-                        removeTarget = null
-                        scope.launch {
-                            val res = resolvedActions.removeFriend(pairId)
-                            actionNotice = res.fold(
-                                onSuccess = { true to it },
-                                onFailure = { false to (it.message ?: "해제 실패") }
-                            )
-                        }
-                    }
-                ) {
-                    Text("해제", color = Color(0xFFD14B3F), fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { removeTarget = null }) {
-                    Text("취소")
+        ItvTactileConfirmDialog(
+            onDismiss = { removeTarget = null },
+            title = "친구 해제",
+            message = "${name}님과의 함께 스트릭 연결을 해제할까요?\n개인 기록과 개인 스트릭은 그대로 유지돼요.",
+            confirmLabel = "해제",
+            confirmDestructive = true,
+            onConfirm = {
+                val pairId = target.friendship.pairId
+                removeTarget = null
+                scope.launch {
+                    val res = resolvedActions.removeFriend(pairId)
+                    actionNotice = res.fold(
+                        onSuccess = { true to it },
+                        onFailure = { false to (it.message ?: "해제하지 못했어요") }
+                    )
                 }
             }
         )
@@ -2536,6 +2633,37 @@ private fun OutgoingRequestRow(
 }
 
 @Composable
+private fun FriendLoadingPlaceholder(
+    title: String,
+    subtitle: String,
+    textInk: Color,
+    subInk: Color
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = ItvInsetSurface,
+        border = BorderStroke(0.9.dp, ItvLine)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp),
+                strokeWidth = 2.4.dp,
+                color = ItvGreen
+            )
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = textInk)
+            Text(subtitle, fontSize = 11.5.sp, color = subInk, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
 private fun EmptyFriendPlaceholder(
     title: String,
     subtitle: String,
@@ -2569,40 +2697,40 @@ private fun FriendNudgePickerDialog(
 ) {
     val isDark = LocalDarkTheme.current
     val textInk = if (isDark) Color(0xFFE2EBE4) else Color(0xFF241E19)
-    val subInk = if (isDark) Color(0xFFA6B7A9) else Color(0xFF61564B)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("💌 ${friendName}님에게 응원 보내기", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("하루에 한 번 가벼운 응원 메시지를 보낼 수 있어요.", fontSize = 12.sp, color = subInk)
-                FriendStreakPolicy.DEFAULT_NUDGE_MESSAGES.forEach { msg ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
-                            .clickable { onSelectMessage(msg) },
-                        shape = RoundedCornerShape(11.dp),
-                        color = ItvInsetSurface,
-                        border = BorderStroke(1.dp, ItvLine)
-                    ) {
-                        Text(
-                            text = msg,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = textInk,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = "${friendName}님에게 응원 보내기",
+        subtitle = "하루에 한 번 가벼운 응원 메시지를 보낼 수 있어요.",
+        icon = "💌",
+        confirmLabel = "닫기",
+        onConfirm = onDismiss
+    ) {
+        FriendStreakPolicy.DEFAULT_NUDGE_MESSAGES.forEach { msg ->
+            ItvTactileButton(
+                onClick = { onSelectMessage(msg) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                containerColor = ItvInsetSurface,
+                contentColor = textInk,
+                borderColor = ItvInkBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 1.3.dp,
+                shadowOffsetX = 1.dp,
+                shadowOffsetY = 2.dp
+            ) {
+                Text(
+                    text = msg,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textInk,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                )
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("취소") }
         }
-    )
+    }
 }
 
 private fun copyFriendCode(context: Context, code: String) {
@@ -2610,7 +2738,7 @@ private fun copyFriendCode(context: Context, code: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("ITV 친구 코드", code))
         FriendStreakRepository.markInviteShared(context, code)
-        Toast.makeText(context, "친구 코드($code)를 복사했어요!", Toast.LENGTH_SHORT).show()
+        ItvToast.info(context, "친구 코드($code)를 복사했어요")
     }
 }
 
@@ -2625,7 +2753,7 @@ private fun shareFriendInvite(context: Context, displayName: String, code: Strin
         }
         context.startActivity(Intent.createChooser(intent, "친구 초대 공유하기"))
     }.onFailure {
-        Toast.makeText(context, "공유할 수 있는 앱을 찾지 못했어요.", Toast.LENGTH_SHORT).show()
+        com.example.itv.presentation.components.ItvToast.warning(context, "초대장을 공유할 수 있는 앱을 찾지 못했어요")
     }
 }
 
@@ -3026,22 +3154,22 @@ internal object FriendTogetherPreviewFixtures {
                     incomingRequests = current.incomingRequests.filterNot { it.id == req.id }
                 )
             )
-            Result.success("${req.fromName}님과 친구가 되었어요! (미리보기)")
+            Result.success("${req.fromName}님과 친구가 됐어요 (미리보기)")
         },
         declineFriendRequest = { req ->
             val current = getState()
             setState(current.copy(incomingRequests = current.incomingRequests.filterNot { it.id == req.id }))
-            Result.success("${req.fromName}님의 요청을 거절했어요. (미리보기)")
+            Result.success("${req.fromName}님의 요청을 거절했어요 (미리보기)")
         },
         cancelSentRequest = { req ->
             val current = getState()
             setState(current.copy(outgoingRequests = current.outgoingRequests.filterNot { it.id == req.id }))
-            Result.success("보낸 친구 요청을 취소했어요. (미리보기)")
+            Result.success("보낸 친구 요청을 취소했어요 (미리보기)")
         },
         sendNudge = { pairId, message ->
             val current = getState()
             val target = current.friends.firstOrNull { it.friendship.pairId == pairId }
-                ?: return@FriendTogetherActions Result.failure(IllegalStateException("친구를 찾을 수 없어요."))
+                ?: return@FriendTogetherActions Result.failure(IllegalStateException("친구를 찾을 수 없어요"))
             val updatedRecord = FriendStreakPolicy.applyMemberNudge(
                 friendship = target.friendship,
                 actorUid = PREVIEW_MY_UID,
@@ -3049,7 +3177,7 @@ internal object FriendTogetherPreviewFixtures {
                 today = today,
                 nowMs = System.currentTimeMillis()
             ) ?: return@FriendTogetherActions Result.failure(
-                IllegalStateException("오늘은 이미 이 친구에게 응원을 보냈어요.")
+                IllegalStateException("오늘은 이미 이 친구에게 응원을 보냈어요")
             )
             val updatedFriends = current.friends.map { item ->
                 if (item.friendship.pairId == pairId) {
@@ -3067,35 +3195,35 @@ internal object FriendTogetherPreviewFixtures {
                 }
             }
             setState(current.copy(friends = updatedFriends))
-            Result.success("${target.friendProfile?.displayName ?: "친구"}님께 응원을 보냈어요! (미리보기)")
+            Result.success("${target.friendProfile?.displayName ?: "친구"}님에게 따뜻한 응원을 보냈어요 (미리보기)")
         },
         sendKnock = { friendUid, friendName ->
             val current = getState()
             val nowMs = System.currentTimeMillis()
             val target = current.friends.firstOrNull { it.friendUid == friendUid }
-                ?: return@FriendTogetherActions Result.failure(IllegalStateException("친구를 찾을 수 없어요."))
+                ?: return@FriendTogetherActions Result.failure(IllegalStateException("친구를 찾을 수 없어요"))
             if (!FriendStreakPolicy.isFriendActivelyUsingPhone(target.activityPresence, nowMs)) {
                 return@FriendTogetherActions Result.failure(
-                    IllegalStateException("${friendName}님이 지금 쉬고 있어 똑똑을 보낼 수 없어요.")
+                    IllegalStateException("${friendName}님이 지금 쉬고 있어 똑똑을 보낼 수 없어요")
                 )
             }
             val remainMs = FriendStreakPolicy.knockCooldownRemainingMs(target.lastSentKnockAtMs, nowMs)
             if (remainMs > 0L) {
                 val mins = ((remainMs + 59_999L) / 60_000L).coerceAtLeast(1L)
                 return@FriendTogetherActions Result.failure(
-                    IllegalStateException("이미 똑똑을 보냈어요. 약 ${mins}분 뒤에 다시 똑똑할 수 있어요.")
+                    IllegalStateException("이미 똑똑을 보냈어요. 약 ${mins}분 뒤에 다시 똑똑할 수 있어요")
                 )
             }
             val updatedFriends = current.friends.map { item ->
                 if (item.friendUid == friendUid) item.copy(lastSentKnockAtMs = nowMs) else item
             }
             setState(current.copy(friends = updatedFriends))
-            Result.success("${friendName}님에게 똑똑! 사전 개입을 보냈어요 👋 (미리보기)")
+            Result.success("${friendName}님에게 똑똑 노크를 보냈어요 (미리보기)")
         },
         toggleFavorite = { friendUid, friendName ->
             val current = getState()
             val target = current.friends.firstOrNull { it.friendUid == friendUid }
-                ?: return@FriendTogetherActions Result.failure(IllegalStateException("친구를 찾을 수 없어요."))
+                ?: return@FriendTogetherActions Result.failure(IllegalStateException("친구를 찾을 수 없어요"))
             val nextFav = !target.isFavorite
             val updatedFriends = FriendStreakPolicy.sortFriendViewItems(
                 current.friends.map { item ->
@@ -3104,9 +3232,9 @@ internal object FriendTogetherPreviewFixtures {
             )
             setState(current.copy(friends = updatedFriends))
             if (nextFav) {
-                Result.success("${friendName}님을 즐겨찾기에 추가했어요 ★ (미리보기)")
+                Result.success("${friendName}님을 즐겨찾기에 담아뒀어요 (미리보기)")
             } else {
-                Result.success("${friendName}님을 즐겨찾기에서 해제했어요. (미리보기)")
+                Result.success("${friendName}님을 즐겨찾기에서 뺐어요 (미리보기)")
             }
         },
         removeFriend = { pairId ->
@@ -3115,7 +3243,7 @@ internal object FriendTogetherPreviewFixtures {
                 .firstOrNull { it.friendship.pairId == pairId }
                 ?.friendProfile?.displayName ?: "친구"
             setState(current.copy(friends = current.friends.filterNot { it.friendship.pairId == pairId }))
-            Result.success("${removedName}님과의 연결을 해제했어요. (미리보기)")
+            Result.success("${removedName}님과의 연결을 해제했어요 (미리보기)")
         },
         setActivitySharingEnabled = { enabled ->
             val current = getState()
@@ -3138,18 +3266,18 @@ internal object FriendTogetherPreviewFixtures {
                 )
             )
             if (enabled) {
-                Result.success("사용 카테고리 공유를 켰어요! (미리보기)")
+                Result.success("사용 카테고리 공유를 켰어요 (미리보기)")
             } else {
-                Result.success("사용 카테고리 공유를 껐어요. (미리보기)")
+                Result.success("사용 카테고리 공유를 껐어요 (미리보기)")
             }
         },
         setFriendKnockReceiveEnabled = { enabled ->
             val current = getState()
             setState(current.copy(isFriendKnockReceiveEnabled = enabled))
             if (enabled) {
-                Result.success("친구 '똑똑' 알림 받기를 켰어요! (미리보기)")
+                Result.success("친구 '똑똑' 알림 받기를 켰어요 (미리보기)")
             } else {
-                Result.success("친구 '똑똑' 알림 받기를 껐어요. (미리보기)")
+                Result.success("친구 '똑똑' 알림 받기를 껐어요 (미리보기)")
             }
         }
     )

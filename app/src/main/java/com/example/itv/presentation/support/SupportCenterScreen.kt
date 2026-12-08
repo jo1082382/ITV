@@ -31,7 +31,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -141,46 +140,27 @@ fun SupportCenterScreen(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "고객센터",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            color = ItvGreen,
-                        )
-                        if (unreadReplyCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFFC8433A),
-                            ) {
-                                Text(
-                                    text = "답변 $unreadReplyCount",
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                )
-                            }
+            com.example.itv.presentation.components.ItvSubScreenTopBar(
+                title = "고객센터",
+                onNavigateBack = onNavigateBack,
+                titleBadge = if (unreadReplyCount > 0) {
+                    {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFC8433A),
+                        ) {
+                            Text(
+                                text = "답변 $unreadReplyCount",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
                         }
                     }
-                },
-                navigationIcon = {
-                    TextButton(onClick = onNavigateBack) {
-                        Text(
-                            text = "‹ 뒤로",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ItvGreen,
-                        )
-                    }
-                },
-                actions = {
-                    if (selectedTab == SupportTab.HISTORY) {
+                } else null,
+                actions = if (selectedTab == SupportTab.HISTORY) {
+                    {
                         TextButton(
                             onClick = { scope.launch { SupportInquiryStore.refreshFromCloud(context) } },
                             enabled = !isSyncing,
@@ -193,10 +173,7 @@ fun SupportCenterScreen(
                             )
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+                } else null
             )
         },
     ) { innerPadding ->
@@ -982,24 +959,17 @@ private fun SupportHistoryTabContent(
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
 
     if (pendingDeleteId != null) {
-        AlertDialog(
-            onDismissRequest = { pendingDeleteId = null },
-            title = { Text("문의 내역을 삭제할까요?", fontWeight = FontWeight.Bold) },
-            text = { Text("삭제한 문의 기록은 서버와 현재 기기 목록에서 함께 제거됩니다.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val id = pendingDeleteId
-                    pendingDeleteId = null
-                    if (id != null) onDeleteInquiry(id)
-                }) {
-                    Text("삭제", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) {
-                    Text("취소", color = ItvGreen)
-                }
-            },
+        com.example.itv.presentation.components.ItvTactileConfirmDialog(
+            onDismiss = { pendingDeleteId = null },
+            title = "문의 내역을 삭제할까요?",
+            message = "삭제한 문의 기록은 서버와 이 기기 목록에서 함께 지워져요.",
+            confirmLabel = "삭제",
+            confirmDestructive = true,
+            onConfirm = {
+                val id = pendingDeleteId
+                pendingDeleteId = null
+                if (id != null) onDeleteInquiry(id)
+            }
         )
     }
 

@@ -672,4 +672,39 @@ class ContextualPreInterventionPolicyTest {
         assertEquals(PreInterventionKind.POST_BEDTIME, precedingPastEnd.kind)
         assertTrue(precedingPastEnd.bubbleContent.badges.any { it.text == "⏰ 권장 마감 +10분" })
     }
+
+    @Test
+    fun skippedTonightStillProtectsPitchBlackBrightScreenAndRecommendsMoodLamp() {
+        // 오늘 밤 취침 개입 쉬기 상태(bedtimeDistanceMinutes = null)라도 완전 암실 + 밝은 화면이면 눈 보호 발동
+        val darkBright = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 3f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = null,
+            isPastBedtime = false,
+            isApproachingBedtime = false,
+            continuousUsedMs = 3 * 60_000L,
+            darkAccumulatedMs = 120_000L,
+            alreadyTriggeredInSession = false,
+            screenBrightness = 140,
+            isEveningOrNight = true
+        )
+        assertNotNull(darkBright)
+        assertEquals(PreInterventionKind.DARK_BRIGHT_SCREEN, darkBright!!.kind)
+        assertTrue(darkBright.bubbleContent.subline?.contains("무드등") == true)
+
+        // 무드등·방 불(15 lx 이상)만 켜서 완전 암실을 피하면 암실 눈 보호가 울리지 않음
+        val moodLampOn = ContextualPreInterventionPolicy.evaluate(
+            ambientLux = 15f,
+            isOccluded = false,
+            bedtimeDistanceMinutes = null,
+            isPastBedtime = false,
+            isApproachingBedtime = false,
+            continuousUsedMs = 10 * 60_000L,
+            darkAccumulatedMs = 0L,
+            alreadyTriggeredInSession = false,
+            screenBrightness = 160,
+            isEveningOrNight = true
+        )
+        assertNull(moodLampOn)
+    }
 }

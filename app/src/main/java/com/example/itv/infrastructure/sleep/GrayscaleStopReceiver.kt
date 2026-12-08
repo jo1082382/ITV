@@ -15,7 +15,11 @@ class GrayscaleStopReceiver : BroadcastReceiver() {
         val controller = GrayscaleOverlayController.getInstance(context)
         if (controller.isActive()) {
             controller.disableGrayscale(manualByUser = true)
-            Toast.makeText(context, "화면 색상이 원래대로 복원되었습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                com.example.itv.presentation.components.ItvFeedbackCopy.SCREEN_COLOR_RESTORED,
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 }

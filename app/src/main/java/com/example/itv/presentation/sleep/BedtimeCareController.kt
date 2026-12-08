@@ -25,7 +25,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import com.example.itv.R
 import com.example.itv.domain.coaching.KoreanTextWrapUtils
 import com.example.itv.domain.sleep.BedtimeChoiceOutcome
@@ -258,22 +257,21 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(
-                Color.parseColor("#E6111827"),
-                18,
-                Color.parseColor("#38BDF8"),
-                1
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileNightCard(
+                context = context,
+                cornerRadiusDp = 18f,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_STROKE,
             )
-            setPadding(dp(16), dp(14), dp(16), dp(12))
+            setPadding(dp(16), dp(14), dp(18), dp(14))
             isClickable = true
             isFocusable = false
         }
 
         val titleView = TextView(context).apply {
-            text = "🌙 혹시 주무시나요?"
+            text = "혹시 주무시나요?"
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
         }
         card.addView(titleView)
 
@@ -281,7 +279,7 @@ class BedtimeCareController private constructor(private val context: Context) {
         val bodyView = TextView(context).apply {
             text = KoreanTextWrapUtils.preventAwkwardWrap("${totalSec}초 뒤 화면을 자동으로 꺼드릴게요 · 시청 중이면 터치하세요")
             textSize = 12f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
             setPadding(0, dp(4), 0, dp(10))
         }
         card.addView(bodyView)
@@ -313,9 +311,15 @@ class BedtimeCareController private constructor(private val context: Context) {
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#022C22"))
-            background = roundedDrawable(Color.parseColor("#34D399"), 10)
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_MINT_INK)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                context = context,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_MINT_FILL,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_STROKE,
+                shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                cornerRadiusDp = 11f,
+            )
+            setPadding(dp(12), dp(9), dp(12), dp(10))
             isClickable = true
             setOnClickListener { handleAwake() }
         }
@@ -331,9 +335,15 @@ class BedtimeCareController private constructor(private val context: Context) {
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#CBD5E1"))
-            background = roundedDrawable(Color.parseColor("#1E293B"), 10, Color.parseColor("#475569"), 1)
-            setPadding(dp(10), dp(9), dp(10), dp(9))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                context = context,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SECONDARY_BTN_BG,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SECONDARY_BTN_STROKE,
+                shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                cornerRadiusDp = 11f,
+            )
+            setPadding(dp(10), dp(9), dp(10), dp(10))
             isClickable = true
             setOnClickListener { handleManualSleep() }
         }
@@ -401,6 +411,7 @@ class BedtimeCareController private constructor(private val context: Context) {
         bedtimePassedMinutes: Int? = null,
         continuousMinutes: Double? = null,
         jevProbabilityDiff: Double? = null,
+        startExpanded: Boolean = false,
         onOutcome: ((BedtimeChoiceOutcome) -> Unit)? = null,
         onChoiceDone: (() -> Unit)? = null
     ) {
@@ -457,8 +468,13 @@ class BedtimeCareController private constructor(private val context: Context) {
             text = "토닥토닥 터치해 보세요"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#E2E8F0"))
-            background = roundedDrawable(Color.parseColor("#4D1E293B"), 14, Color.parseColor("#475569"), 1)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
+            background = roundedDrawable(
+                com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_PILL_BG,
+                14,
+                com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_BORDER,
+                1
+            )
             setPadding(dp(14), dp(6), dp(14), dp(6))
             gravity = Gravity.CENTER
             alpha = 0f
@@ -470,8 +486,8 @@ class BedtimeCareController private constructor(private val context: Context) {
         val bubbleCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = BedtimeSpeechBubbleDrawable(
-                bgColor = Color.parseColor("#1E293B"),
-                strokeColor = Color.parseColor("#334155"),
+                bgColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_BG,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_BORDER,
                 cornerRadius = dp(22).toFloat(),
                 strokeWidth = dp(2).toFloat(),
                 pointerWidth = dp(24).toFloat(),
@@ -501,7 +517,7 @@ class BedtimeCareController private constructor(private val context: Context) {
             text = KoreanTextWrapUtils.preventAwkwardWrap("오늘 밤, 잠들기 어려운 이유가 무엇인가요?")
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         titleRow.addView(titleText)
@@ -510,17 +526,53 @@ class BedtimeCareController private constructor(private val context: Context) {
         val desc = TextView(context).apply {
             text = KoreanTextWrapUtils.preventAwkwardWrap("지금 겪고 계신 상태에 맞춰 편안한 밤을 도와드릴게요.")
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, dp(8), 0, dp(14))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
+            setPadding(0, dp(8), 0, dp(10))
         }
         bubbleContent.addView(desc)
+
+        // 완전한 암실 회피 + 방 불/무드등 권장 배너
+        val lightTipCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2A3B2D18"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.parseColor("#80E6B87A"))
+            }
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+        }
+        lightTipCard.addView(TextView(context).apply {
+            text = KoreanTextWrapUtils.preventAwkwardWrap("💡 아직 안 주무신다면 방 불이나 무드등을 켜고 보세요!")
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FFE0A8"))
+        })
+        lightTipCard.addView(TextView(context).apply {
+            text = KoreanTextWrapUtils.preventAwkwardWrap("완전한 암실만 피해도 눈 피로와 수면 리듬 부담이 크게 줄어요. 무드등만 켜셔도 충분해요!")
+            textSize = 11f
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
+            setLineSpacing(0f, 1.25f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        bubbleContent.addView(lightTipCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            bottomMargin = dp(12)
+        })
 
         // 정돈된 선택지 버튼 생성 헬퍼
         fun createChoiceButton(mainTitle: String, subTitle: String, onClick: () -> Unit): View {
             val btnLayout = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                background = roundedDrawable(Color.parseColor("#0F172A"), 14, Color.parseColor("#334155"), 1)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                    context = context,
+                    fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BG,
+                    strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_BORDER,
+                    shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                    cornerRadiusDp = 14f,
+                )
+                setPadding(dp(16), dp(12), dp(18), dp(14))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { onClick() }
@@ -529,12 +581,12 @@ class BedtimeCareController private constructor(private val context: Context) {
                 text = KoreanTextWrapUtils.preventAwkwardWrap(mainTitle)
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#F8FAFC"))
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
             }
             val subView = TextView(context).apply {
                 text = KoreanTextWrapUtils.preventAwkwardWrap(subTitle)
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#64748B"))
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED)
                 setPadding(0, dp(3), 0, 0)
             }
             btnLayout.addView(mainView)
@@ -542,10 +594,25 @@ class BedtimeCareController private constructor(private val context: Context) {
             return btnLayout
         }
 
+        fun reopenBedtimeChoices() {
+            showBedtimeCareDialog(
+                containerHost = containerHost,
+                bedtimePassedMinutes = bedtimePassedMinutes,
+                continuousMinutes = continuousMinutes,
+                jevProbabilityDiff = jevProbabilityDiff,
+                startExpanded = true,
+                onOutcome = onOutcome,
+                onChoiceDone = onChoiceDone
+            )
+        }
+
         // 선택지 1: 불안과 잡념 때문에
         val choice1 = createChoiceButton("1. 불안과 잡념 때문에", "내일 할 일 2~3가지를 가볍게 적고 머릿속을 비워요") {
             dismissCurrentDialog()
-            showCognitiveOffloadingNotepad(containerHost) {
+            showCognitiveOffloadingNotepad(
+                containerHost = containerHost,
+                onBack = { reopenBedtimeChoices() }
+            ) {
                 onOutcome?.invoke(BedtimeChoiceOutcome.NOTEPAD_COMPLETED)
                 onChoiceDone?.invoke()
             }
@@ -557,7 +624,10 @@ class BedtimeCareController private constructor(private val context: Context) {
         // 선택지 2: 너무 적적하고 조용해서
         val choice2 = createChoiceButton("2. 너무 적적하고 조용해서", "시각 자극을 끄고 편안한 빗소리·모닥불 ASMR을 들어요") {
             dismissCurrentDialog()
-            showAsmrSelectorDialog(containerHost) {
+            showAsmrSelectorDialog(
+                containerHost = containerHost,
+                onBack = { reopenBedtimeChoices() }
+            ) {
                 onOutcome?.invoke(BedtimeChoiceOutcome.ASMR_SELECTED)
                 onChoiceDone?.invoke()
             }
@@ -574,9 +644,9 @@ class BedtimeCareController private constructor(private val context: Context) {
         val useGrayscale = isDeepBedtime || isHighFatigue
 
         val choice3Sub = if (useGrayscale) {
-            "흑백 모드로 눈을 보호하며 10분만 더 써요 · 알림창 버튼으로 복원"
+            "흑백 모드로 눈을 보호하며 10분만 더 써요 · 무드등·방 불 켜면 자동 해제"
         } else {
-            "블루라이트 차단으로 10분만 더 써요 · 10분 뒤 흑백으로 자동 전환"
+            "블루라이트 차단으로 10분만 더 써요 · 무드등·방 불 켜면 자동 해제"
         }
 
         val choice3 = createChoiceButton("3. 조금만 더 볼게요 (10분 미루기)", choice3Sub) {
@@ -585,11 +655,12 @@ class BedtimeCareController private constructor(private val context: Context) {
                 startGrayscaleMode(
                     containerHost = containerHost,
                     forceManual = false,
-                    snoozeNote = "취침 10분 미루기 중 · 아래 [원래 색상으로 복원] 버튼으로 해제"
+                    snoozeNote = "취침 10분 미루기 중 · 무드등·방 불 켜기 또는 알림창 버튼으로 복원"
                 )
             } else {
                 startWarmFilterMode(
-                    snoozeNote = "취침 10분 미루기 중 · 10분 뒤 흑백으로 자동 전환됩니다"
+                    snoozeNote = "취침 10분 미루기 중 · 무드등·방 불 켜면 자동 해제",
+                    autoRecoverOnLight = true
                 )
             }
             val outcome = when {
@@ -601,6 +672,27 @@ class BedtimeCareController private constructor(private val context: Context) {
             onChoiceDone?.invoke()
         }
         bubbleContent.addView(choice3, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(10)
+        })
+
+        // 선택지 4 (A안): 내일 늦게 일어나도 돼요 -> 오늘 밤 취침 개입만 미루기/쉬기 (익일 실제 수면량 사후 정산)
+        val choice4 = createChoiceButton(
+            "4. 내일 늦게 일어나도 돼요",
+            "불·무드등을 켜고 보거나 오늘 밤 취침 개입만 미뤄요 · 푹 자면 점수 유지"
+        ) {
+            dismissCurrentDialog()
+            val currentlyDark = lightTracker.snapshot.value.isEffectiveDarkRoom != false
+            showLateWakeDeferDialog(
+                containerHost = containerHost,
+                isDarkRoom = currentlyDark,
+                onBack = { reopenBedtimeChoices() },
+                onConfirmed = {
+                    onOutcome?.invoke(BedtimeChoiceOutcome.LATE_WAKE_TOMORROW_DEFER)
+                    onChoiceDone?.invoke()
+                }
+            )
+        }
+        bubbleContent.addView(choice4, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(6)
         })
 
@@ -673,6 +765,32 @@ class BedtimeCareController private constructor(private val context: Context) {
                     gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                     bottomMargin = (h - endY) + dp(4)
                 }
+            }
+
+            if (startExpanded) {
+                dimView.alpha = 0.88f
+                dogView.translationY = endY.toFloat()
+                dogView.scaleX = 1f
+                dogView.scaleY = 1f
+                dogView.alpha = 1f
+                dogView.setImageResource(R.drawable.itv_motion_sleep)
+                spotlightView.alpha = 0.35f
+                dogHint.visibility = View.GONE
+                dogView.isClickable = false
+
+                bubbleCard.visibility = View.VISIBLE
+                bubbleCard.alpha = 0f
+                bubbleCard.scaleX = 0.94f
+                bubbleCard.scaleY = 0.94f
+                bubbleCard.translationY = dp(10).toFloat()
+                bubbleCard.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationY(0f)
+                    .setDuration(220)
+                    .start()
+                return@post
             }
 
             var arrived = false
@@ -748,7 +866,11 @@ class BedtimeCareController private constructor(private val context: Context) {
      * User jots down tomorrow's tasks or thoughts.
      * On clicking "Done", writes to store, shows warm puppy message, and locks/turns off the screen.
      */
-    fun showCognitiveOffloadingNotepad(containerHost: FrameLayout? = null, onComplete: (() -> Unit)? = null) {
+    fun showCognitiveOffloadingNotepad(
+        containerHost: FrameLayout? = null,
+        onBack: (() -> Unit)? = null,
+        onComplete: (() -> Unit)? = null
+    ) {
         dismissCurrentDialog()
 
         val root = FrameLayout(context).apply {
@@ -757,26 +879,33 @@ class BedtimeCareController private constructor(private val context: Context) {
             isFocusable = true
         }
 
+        val dm = context.resources.displayMetrics
+        val cardWidth = minOf(dp(336), (dm.widthPixels - dp(28)).coerceAtLeast(dp(260)))
+
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(Color.parseColor("#1E293B"), 20, Color.parseColor("#3B82F6"), 1)
-            setPadding(dp(20), dp(20), dp(20), dp(20))
-            val lp = FrameLayout.LayoutParams(dp(320), FrameLayout.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.CENTER
-            }
-            layoutParams = lp
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileNightCard(
+                context = context,
+                cornerRadiusDp = 20f,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_STROKE,
+            )
+            setPadding(dp(20), dp(20), dp(22), dp(22))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val headerText = TextView(context).apply {
-            text = KoreanTextWrapUtils.preventAwkwardWrap("📝 내일 할 일 & 머릿속 생각 털어내기")
-            textSize = 15f
+            text = KoreanTextWrapUtils.preventAwkwardWrap("내일 할 일 & 머릿속 생각 털어내기")
+            textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
         }
         val guideText = TextView(context).apply {
-            text = KoreanTextWrapUtils.preventAwkwardWrap("머릿속에서 맴도는 할 일 2~3가지를 가볍게 적어보세요.\n적어둔 내용은 강아지가 안전하게 보관했다가,\n내일 아침 기상 시 첫 화면으로 알려줄게요!")
+            text = KoreanTextWrapUtils.preventAwkwardWrap("머릿속에서 맴도는 할 일 2~3가지를 가볍게 적어보세요.\n적어둔 내용은 강아지가 안전하게 보관했다가,\n내일 아침 기상 시 첫 화면으로 알려드릴게요.")
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
             setPadding(0, dp(8), 0, dp(12))
         }
         card.addView(headerText)
@@ -784,13 +913,18 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val editText = EditText(context).apply {
             hint = "예: 1. 내일 아침 보고서 확인\n2. 퇴근길 세탁물 찾기\n3. 친구에게 답장 보내기"
-            setHintTextColor(Color.parseColor("#475569"))
-            setTextColor(Color.WHITE)
+            setHintTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
             textSize = 13.5f
             minLines = 4
             maxLines = 6
             gravity = Gravity.TOP or Gravity.START
-            background = roundedDrawable(Color.parseColor("#0F172A"), 12, Color.parseColor("#334155"), 1)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileInsetBox(
+                context = context,
+                cornerRadiusDp = 12f,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BG,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BORDER,
+            )
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         card.addView(editText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -799,19 +933,32 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val btnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
+            gravity = Gravity.CENTER_VERTICAL
         }
 
-        val cancelBtn = Button(context).apply {
-            text = "취소"
-            setTextColor(Color.parseColor("#94A3B8"))
-            background = roundedDrawable(Color.TRANSPARENT, 10)
+        val backBtn = Button(context).apply {
+            text = if (onBack != null) "‹ 뒤로" else "닫기"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                context = context,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SECONDARY_BTN_BG,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SECONDARY_BTN_STROKE,
+                shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                cornerRadiusDp = 11f,
+            )
             setOnClickListener {
                 dismissCurrentDialog()
-                onComplete?.invoke()
+                if (onBack != null) {
+                    onBack()
+                } else {
+                    onComplete?.invoke()
+                }
             }
         }
-        btnRow.addView(cancelBtn, LinearLayout.LayoutParams(dp(70), dp(44)).apply {
+        btnRow.addView(backBtn, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
             marginEnd = dp(8)
         })
 
@@ -819,12 +966,19 @@ class BedtimeCareController private constructor(private val context: Context) {
             text = "정리 완료 & 화면 끄기"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            background = roundedDrawable(Color.parseColor("#2563EB"), 10)
+            isAllCaps = false
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_MINT_INK)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                context = context,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_MINT_FILL,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_STROKE,
+                shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                cornerRadiusDp = 11f,
+            )
             setOnClickListener {
                 val content = editText.text.toString().trim()
                 if (content.isEmpty()) {
-                    Toast.makeText(context, "털어놓을 내용을 1줄 이상 적어주세요.", Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.warning(context, "마음속 이야기를 한 줄 이상 적어 주세요")
                     return@setOnClickListener
                 }
                 memoStore.saveMemo(content)
@@ -832,17 +986,26 @@ class BedtimeCareController private constructor(private val context: Context) {
                 showComfortAndLockScreen(containerHost, onComplete)
             }
         }
-        btnRow.addView(submitBtn, LinearLayout.LayoutParams(dp(180), dp(44)))
+        btnRow.addView(submitBtn, LinearLayout.LayoutParams(0, dp(46), 1.9f))
         card.addView(btnRow)
 
         val scrollView = ScrollView(context).apply {
-            isFillViewport = true
+            isFillViewport = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            addView(card, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = FrameLayout.LayoutParams(cardWidth, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER
-            })
+                topMargin = dp(16)
+                bottomMargin = dp(16)
+            }
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
         }
-        root.addView(scrollView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.addView(scrollView)
 
         if (containerHost != null) {
             containerHost.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -879,10 +1042,10 @@ class BedtimeCareController private constructor(private val context: Context) {
             }
         }
         val comfortText = TextView(context).apply {
-            text = "오늘 하루도 정말 고생 많았어!\n머릿속 걱정은 내가 밤새 안전하게 보관할게.\n이제 푹 쉬고, 내일 아침에 만나자! 🌙"
+            text = "오늘 하루도 정말 고생 많았어요.\n적어둔 생각은 밤새 안전하게 보관해 둘게요.\n이제 푹 쉬고, 내일 아침에 만나요."
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.3f)
         }
@@ -907,7 +1070,7 @@ class BedtimeCareController private constructor(private val context: Context) {
             onComplete?.invoke()
             val locked = WritingGuardService.lockScreen()
             if (!locked) {
-                Toast.makeText(context, "화면을 끄고 편안히 쉬어보세요.", Toast.LENGTH_SHORT).show()
+                com.example.itv.presentation.components.ItvToast.info(context, "화면을 끄고 편안히 쉬어가요")
             }
         }, 2200L)
     }
@@ -932,11 +1095,11 @@ class BedtimeCareController private constructor(private val context: Context) {
             if (forceManual) {
                 stopLightObserverForRecovery()
                 if (!silentToast) {
-                    Toast.makeText(context, "흑백 모드가 켜졌습니다. (알림창 버튼으로 해제 가능)", Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.info(context, "흑백 모드를 켰어요. 알림창에서 언제든 끌 수 있어요")
                 }
             } else {
                 if (!silentToast) {
-                    Toast.makeText(context, "화면 자극을 줄이기 위해 흑백 모드로 전환합니다. (알림창 버튼으로 해제 가능)", Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.info(context, "눈의 피로를 줄이려 흑백 모드를 켰어요. 알림창에서 언제든 끌 수 있어요")
                 }
                 startLightObserverForRecovery()
             }
@@ -947,12 +1110,25 @@ class BedtimeCareController private constructor(private val context: Context) {
     fun startWarmFilterMode(
         snoozeNote: String? = null,
         silentToast: Boolean = false,
+        autoRecoverOnLight: Boolean = true,
     ): Boolean {
-        val success = grayscaleController.enableWarmFilter(snoozeNote = snoozeNote)
+        val success = grayscaleController.enableWarmFilter(
+            snoozeNote = snoozeNote,
+            forceManual = !autoRecoverOnLight
+        )
         if (success) {
-            stopLightObserverForRecovery()
+            if (autoRecoverOnLight) {
+                startLightObserverForRecovery()
+            } else {
+                stopLightObserverForRecovery()
+            }
             if (!silentToast) {
-                Toast.makeText(context, "야간 블루라이트 차단 모드가 켜졌습니다. (알림창 버튼으로 해제 가능)", Toast.LENGTH_SHORT).show()
+                val msg = if (autoRecoverOnLight) {
+                    "야간 블루라이트 차단을 켰어요. 무드등·방 불을 켜면 자동으로 꺼져요"
+                } else {
+                    "야간 블루라이트 차단을 켰어요. 알림창에서 언제든 끌 수 있어요"
+                }
+                com.example.itv.presentation.components.ItvToast.info(context, msg)
             }
         }
         return success
@@ -964,7 +1140,7 @@ class BedtimeCareController private constructor(private val context: Context) {
     fun stopGrayscaleMode(manualByUser: Boolean = false) {
         stopLightObserverForRecovery()
         grayscaleController.disableGrayscale(manualByUser = manualByUser)
-        Toast.makeText(context, "흑백 모드가 해제되고 색상이 복원되었습니다.", Toast.LENGTH_SHORT).show()
+        com.example.itv.presentation.components.ItvToast.success(context, com.example.itv.presentation.components.ItvFeedbackCopy.SCREEN_COLOR_RESTORED)
     }
 
     /**
@@ -1018,8 +1194,11 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(Color.parseColor("#1E293B"), 22, Color.parseColor("#475569"), 1)
-            setPadding(dp(20), dp(20), dp(20), dp(16))
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileNightCard(
+                context = context,
+                cornerRadiusDp = 22f,
+            )
+            setPadding(dp(20), dp(20), dp(22), dp(18))
         }
 
         val headerRow = LinearLayout(context).apply {
@@ -1035,11 +1214,11 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val titleView = TextView(context).apply {
             text = KoreanTextWrapUtils.preventAwkwardWrap(
-                if (isEarlyRelease) "방금 화면 보호를 끄셨네요 👀" else "약속한 10분이 지났어요 🌙"
+                if (isEarlyRelease) "방금 화면 보호를 끄셨네요" else "약속한 10분이 지났어요"
             )
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
         }
         headerRow.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(headerRow)
@@ -1053,7 +1232,7 @@ class BedtimeCareController private constructor(private val context: Context) {
                 }
             )
             textSize = 13f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
             setLineSpacing(dp(3).toFloat(), 1f)
             setPadding(0, dp(10), 0, dp(16))
         }
@@ -1062,20 +1241,21 @@ class BedtimeCareController private constructor(private val context: Context) {
         fun createFinalActionButton(
             label: String,
             subLabel: String,
-            bgColorHex: String,
-            strokeColorHex: String,
-            textColor: Int = Color.WHITE,
+            bgColor: Int,
+            strokeColor: Int,
+            textColor: Int = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY,
             onClick: () -> Unit,
         ): View {
             val btn = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                background = roundedDrawable(
-                    Color.parseColor(bgColorHex),
-                    14,
-                    Color.parseColor(strokeColorHex),
-                    1
+                background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                    context = context,
+                    fillColor = bgColor,
+                    strokeColor = strokeColor,
+                    shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                    cornerRadiusDp = 14f,
                 )
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setPadding(dp(16), dp(12), dp(18), dp(14))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { onClick() }
@@ -1089,7 +1269,7 @@ class BedtimeCareController private constructor(private val context: Context) {
             btn.addView(TextView(context).apply {
                 text = KoreanTextWrapUtils.preventAwkwardWrap(subLabel)
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
                 setPadding(0, dp(3), 0, 0)
             })
             return btn
@@ -1099,8 +1279,8 @@ class BedtimeCareController private constructor(private val context: Context) {
             val reEnableBtn = createFinalActionButton(
                 label = "흑백 모드 다시 켜기",
                 subLabel = "눈 자극을 줄이고 오늘 밤 추가 알림은 멈출게요",
-                bgColorHex = "#1E3A5F",
-                strokeColorHex = "#38BDF8",
+                bgColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SECONDARY_BTN_BG,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_BORDER,
             ) {
                 dismissCurrentDialog()
                 startGrayscaleMode(
@@ -1119,8 +1299,8 @@ class BedtimeCareController private constructor(private val context: Context) {
         val sleepNowBtn = createFinalActionButton(
             label = "지금 화면 끄고 잠들기",
             subLabel = "따뜻한 인사와 함께 화면을 잠그고 휴식을 시작해요",
-            bgColorHex = "#14532D",
-            strokeColorHex = "#4ADE80",
+            bgColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_FILL,
+            strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_STROKE,
         ) {
             dismissCurrentDialog()
             showComfortAndLockScreen(containerHost) {
@@ -1135,7 +1315,7 @@ class BedtimeCareController private constructor(private val context: Context) {
         val escapeBtn = Button(context).apply {
             text = if (isEarlyRelease) "오늘은 그냥 볼게요 (오늘 밤 알림 끄기)" else "오늘은 여기까지 (오늘 밤 알림 끄기)"
             textSize = 12.5f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED)
             background = roundedDrawable(Color.TRANSPARENT, 10)
             isAllCaps = false
             setOnClickListener {
@@ -1190,9 +1370,12 @@ class BedtimeCareController private constructor(private val context: Context) {
                 }
                 val snap = lightTracker.snapshot.value
                 val lux = snap.lux
-                // If light is turned on (lux > 40 lx), recover full color
-                if (lux != null && lux > 40f) {
-                    Toast.makeText(context, "주변 조명이 밝아져 흑백 모드를 해제합니다. (조도: ${lux.toInt()} lx)", Toast.LENGTH_SHORT).show()
+                // 무드등·간접조명 이상(15 lx+)으로 완전한 암실을 벗어나면 화면 보호를 자동 해제
+                if (lux != null && lux >= MOOD_LAMP_SAFE_LUX) {
+                    com.example.itv.presentation.components.ItvToast.info(
+                        context,
+                        "무드등·조명이 감지되어 화면 보호를 껐어요 (${lux.toInt()} lx)"
+                    )
                     stopGrayscaleMode(manualByUser = false)
                     grayscaleController.notifyAmbientRecovered()
                     return
@@ -1219,7 +1402,11 @@ class BedtimeCareController private constructor(private val context: Context) {
      * Lets users preview genuine natural recordings live, pick an auto-stop sleep timer,
      * and turn off the screen to fall asleep while audio continues smoothly.
      */
-    fun showAsmrSelectorDialog(containerHost: FrameLayout? = null, onChoiceDone: (() -> Unit)? = null) {
+    fun showAsmrSelectorDialog(
+        containerHost: FrameLayout? = null,
+        onBack: (() -> Unit)? = null,
+        onChoiceDone: (() -> Unit)? = null
+    ) {
         dismissCurrentDialog()
 
         val root = FrameLayout(context).apply {
@@ -1243,8 +1430,12 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(Color.parseColor("#1E293B"), 20, Color.parseColor("#10B981"), 1)
-            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileNightCard(
+                context = context,
+                cornerRadiusDp = 20f,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_STROKE,
+            )
+            setPadding(dp(20), dp(18), dp(22), dp(20))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
@@ -1265,14 +1456,14 @@ class BedtimeCareController private constructor(private val context: Context) {
             text = "수면 유도 사운드"
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtnTop = TextView(context).apply {
             text = "✕"
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
             setPadding(dp(8), dp(4), dp(4), dp(4))
             isClickable = true
             isFocusable = true
@@ -1288,10 +1479,10 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val desc = TextView(context).apply {
             text = KoreanTextWrapUtils.preventAwkwardWrap(
-                "실제 자연 소리를 먼저 눌러 들어보고, 타이머를 고른 뒤 화면을 끄고 주무세요. 재생 중에는 알림창 [소리 끄기]로 언제든 종료할 수 있어요."
+                "자연 소리를 먼저 눌러 들어보고, 타이머를 고른 뒤 화면을 끄고 주무세요. 재생 중에는 알림창 [소리 끄기]로 언제든 종료할 수 있어요."
             )
             textSize = 11.5f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
             setPadding(0, dp(8), 0, dp(12))
         }
         card.addView(desc)
@@ -1310,24 +1501,34 @@ class BedtimeCareController private constructor(private val context: Context) {
                 val (rowLayout, rowTitle) = pair
                 val active = isPlaying && playingType == type
                 rowLayout.background = roundedDrawable(
-                    if (active) Color.parseColor("#064E3B") else Color.parseColor("#0F172A"),
+                    if (active) com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_CHIP_ACTIVE_BG
+                    else com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BG,
                     12,
-                    if (active) Color.parseColor("#10B981") else Color.parseColor("#334155"),
+                    if (active) com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_CHIP_ACTIVE_STROKE
+                    else com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BORDER,
                     1
                 )
-                rowTitle.text = if (active) "▶ [재생 중] ${type.title}" else type.title
-                rowTitle.setTextColor(if (active) Color.parseColor("#6EE7B7") else Color.WHITE)
+                rowTitle.text = if (active) "재생 중 · ${type.title}" else type.title
+                rowTitle.setTextColor(
+                    if (active) com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_MINT_FILL
+                    else com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY
+                )
             }
 
             timerChips.forEach { (timer, chip) ->
                 val selected = timer == selectedTimer
                 chip.background = roundedDrawable(
-                    if (selected) Color.parseColor("#065F46") else Color.parseColor("#0F172A"),
+                    if (selected) com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_CHIP_ACTIVE_BG
+                    else com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BG,
                     10,
-                    if (selected) Color.parseColor("#34D399") else Color.parseColor("#334155"),
+                    if (selected) com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_CHIP_ACTIVE_STROKE
+                    else com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BORDER,
                     1
                 )
-                chip.setTextColor(if (selected) Color.parseColor("#ECFDF5") else Color.parseColor("#94A3B8"))
+                chip.setTextColor(
+                    if (selected) com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY
+                    else com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED
+                )
             }
 
             sleepNowBtn.text = if (isPlaying && playingType != null) {
@@ -1352,7 +1553,7 @@ class BedtimeCareController private constructor(private val context: Context) {
             val descView = TextView(context).apply {
                 text = type.description
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
                 setPadding(0, dp(2), 0, 0)
             }
             itemLayout.addView(titleView)
@@ -1378,7 +1579,7 @@ class BedtimeCareController private constructor(private val context: Context) {
             text = "자동 종료 타이머 (종료 15초 전 서서히 페이드아웃)"
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
             setPadding(0, dp(4), 0, dp(6))
         }
         card.addView(timerLabel)
@@ -1420,9 +1621,15 @@ class BedtimeCareController private constructor(private val context: Context) {
         sleepNowBtn = Button(context).apply {
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#022C22"))
-            background = roundedDrawable(Color.parseColor("#34D399"), 12)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_MINT_INK)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                context = context,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_MINT_FILL,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_GREEN_STROKE,
+                shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                cornerRadiusDp = 12f,
+            )
+            setPadding(dp(12), dp(10), dp(12), dp(11))
             isAllCaps = false
             setOnClickListener {
                 val chosenType = asmrPlayer.currentPlayingType ?: AsmrType.RAIN
@@ -1435,11 +1642,10 @@ class BedtimeCareController private constructor(private val context: Context) {
                 onChoiceDone?.invoke()
                 val locked = WritingGuardService.lockScreen()
                 if (!locked) {
-                    Toast.makeText(
+                    com.example.itv.presentation.components.ItvToast.success(
                         context,
-                        "${chosenType.title} 재생 중 · 화면을 끄고 편히 주무세요.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                        "'${chosenType.title}' 사운드를 틀어뒀어요. 화면을 끄고 편히 쉬어가요"
+                    )
                 }
             }
         }
@@ -1455,24 +1661,33 @@ class BedtimeCareController private constructor(private val context: Context) {
         stopBtn = Button(context).apply {
             text = "재생 중지"
             textSize = 12f
-            setTextColor(Color.parseColor("#F87171"))
+            isAllCaps = false
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_STOP_RED)
             background = roundedDrawable(Color.TRANSPARENT, 8)
             setOnClickListener {
                 asmrPlayer.stop()
-                Toast.makeText(context, "수면 사운드를 정지했습니다.", Toast.LENGTH_SHORT).show()
+                com.example.itv.presentation.components.ItvToast.info(
+                    context,
+                    com.example.itv.presentation.components.ItvFeedbackCopy.SLEEP_SOUND_STOPPED
+                )
                 refreshDialogUi()
             }
         }
         btnRow.addView(stopBtn)
 
         val closeBtn = Button(context).apply {
-            text = "닫기"
+            text = if (onBack != null) "‹ 뒤로" else "닫기"
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            isAllCaps = false
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
             background = roundedDrawable(Color.TRANSPARENT, 8)
             setOnClickListener {
                 dismissCurrentDialog()
-                onChoiceDone?.invoke()
+                if (onBack != null) {
+                    onBack()
+                } else {
+                    onChoiceDone?.invoke()
+                }
             }
         }
         btnRow.addView(closeBtn)
@@ -1548,8 +1763,11 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(Color.WHITE, 20, Color.parseColor("#E2E8F0"), 1)
-            setPadding(dp(22), dp(22), dp(22), dp(22))
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactilePaperCard(
+                context = context,
+                cornerRadiusDp = 22f,
+            )
+            setPadding(dp(22), dp(22), dp(24), dp(24))
             val lp = FrameLayout.LayoutParams(dp(320), FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER
             }
@@ -1567,17 +1785,17 @@ class BedtimeCareController private constructor(private val context: Context) {
             }
         }
         val titleText = TextView(context).apply {
-            text = "☀️ 좋은 아침이에요!"
-            textSize = 16f
+            text = "좋은 아침이에요!"
+            textSize = 16.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#1E293B"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.TEXT_PRIMARY)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtnTop = TextView(context).apply {
             text = "✕"
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.TEXT_MUTED)
             setPadding(dp(8), dp(4), dp(4), dp(4))
             isClickable = true
             isFocusable = true
@@ -1593,13 +1811,16 @@ class BedtimeCareController private constructor(private val context: Context) {
         val subText = TextView(context).apply {
             text = "어젯밤 강아지에게 맡겨두었던 오늘의 할 일 목록이에요."
             textSize = 12.5f
-            setTextColor(Color.parseColor("#64748B"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.TEXT_MUTED)
             setPadding(0, dp(8), 0, dp(12))
         }
         card.addView(subText)
 
         val scrollBox = ScrollView(context).apply {
-            background = roundedDrawable(Color.parseColor("#F8FAFC"), 12, Color.parseColor("#E2E8F0"), 1)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileInsetBox(
+                context = context,
+                cornerRadiusDp = 14f,
+            )
             setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(140)).apply {
                 bottomMargin = dp(16)
@@ -1608,7 +1829,7 @@ class BedtimeCareController private constructor(private val context: Context) {
         val memoText = TextView(context).apply {
             text = pendingMemo.content
             textSize = 14f
-            setTextColor(Color.parseColor("#0F172A"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.TEXT_PRIMARY)
             setLineSpacing(0f, 1.25f)
         }
         scrollBox.addView(memoText)
@@ -1616,16 +1837,22 @@ class BedtimeCareController private constructor(private val context: Context) {
 
         val closeBtn = Button(context).apply {
             text = "확인 완료 · 닫기"
-            textSize = 13.5f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
             setTextColor(Color.WHITE)
-            background = roundedDrawable(Color.parseColor("#2563EB"), 12)
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                context = context,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.ITV_GREEN,
+                strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.ITV_GREEN_DARK,
+                cornerRadiusDp = 13f,
+            )
             setOnClickListener {
                 memoStore.dismissBriefing()
                 dismissMorningBriefing()
             }
         }
-        card.addView(closeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)))
+        card.addView(closeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
 
         root.addView(card)
 
@@ -1640,7 +1867,373 @@ class BedtimeCareController private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * A안: "내일 늦게 일어나도 돼요" 하위 선택 창 (취침 케어 + 밝은 방 일반 개입/사전 개입/알림 코칭 공용).
+     * 오늘 밤 취침 개입만 미루거나 쉬며, 일반 숏폼 과몰입 코칭과 암실 눈 보호는 그대로 유지됩니다.
+     * 선택 기록은 INTERVENTION_PROMISE 출처로 저장되어 다음 날 실제 수면 시간으로 정산됩니다.
+     */
+    fun showLateWakeDeferDialog(
+        containerHost: FrameLayout? = null,
+        isDarkRoom: Boolean = true,
+        onBack: (() -> Unit)? = null,
+        onDismissed: (() -> Unit)? = null,
+        onConfirmed: () -> Unit = {}
+    ) {
+        dismissCurrentDialog()
+
+        val root = FrameLayout(context).apply {
+            setBackgroundColor(Color.parseColor("#E6000000"))
+            isClickable = true
+            isFocusable = true
+            if (onBack == null) {
+                setOnClickListener {
+                    dismissCurrentDialog()
+                    onDismissed?.invoke()
+                }
+            }
+        }
+
+        val scrollWrapper = ScrollView(context).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            layoutParams = FrameLayout.LayoutParams(
+                (context.resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtMost(dp(420)),
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER
+                topMargin = dp(24)
+                bottomMargin = dp(24)
+            }
+        }
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileNightCard(
+                context = context,
+                cornerRadiusDp = 22f
+            )
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val titleView = TextView(context).apply {
+            text = "🌙 내일 늦게 일어나도 돼요"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val actionBtn = TextView(context).apply {
+            text = if (onBack != null) "‹ 돌아가기" else "닫기"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED)
+            setPadding(dp(10), dp(6), dp(4), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                dismissCurrentDialog()
+                if (onBack != null) onBack.invoke() else onDismissed?.invoke()
+            }
+        }
+        headerRow.addView(titleView)
+        headerRow.addView(actionBtn)
+        card.addView(headerRow)
+
+        val canUseWarmFilter = isDarkRoom && GrayscaleOverlayController.hasPermission(context)
+        var enableBlueLightGuard = canUseWarmFilter
+
+        if (isDarkRoom) {
+            // 암실일 때는 방 불/무드등 켜기를 최우선으로 권장
+            val lightsOnCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#33443114"))
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), Color.parseColor("#99E6B87A"))
+                }
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+            }
+            lightsOnCard.addView(TextView(context).apply {
+                text = KoreanTextWrapUtils.preventAwkwardWrap("💡 아직 안 주무신다면 방 불이나 무드등을 켜고 보세요!")
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#FFE2A8"))
+            })
+            lightsOnCard.addView(TextView(context).apply {
+                text = KoreanTextWrapUtils.preventAwkwardWrap(
+                    "완전한 암실만 피해도 눈 피로와 수면 리듬 부담이 크게 줄어요. 침대 옆 무드등만 켜셔도 괜찮아요!"
+                )
+                textSize = 11.5f
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
+                setLineSpacing(0f, 1.3f)
+                setPadding(0, dp(4), 0, 0)
+            })
+            card.addView(lightsOnCard, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            })
+
+            if (canUseWarmFilter) {
+                val toggleCard = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+                val checkBadge = TextView(context).apply {
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                        marginEnd = dp(10)
+                    }
+                }
+                val toggleTextCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val toggleTitle = TextView(context).apply {
+                    text = KoreanTextWrapUtils.preventAwkwardWrap("불 켜기 어려우면 블루라이트 차단 함께 켜기")
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
+                }
+                val toggleSub = TextView(context).apply {
+                    text = KoreanTextWrapUtils.preventAwkwardWrap("무드등·방 불을 켜면 화면 보호가 자동으로 꺼져요")
+                    textSize = 11f
+                    setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED)
+                    setPadding(0, dp(2), 0, 0)
+                }
+                toggleTextCol.addView(toggleTitle)
+                toggleTextCol.addView(toggleSub)
+                toggleCard.addView(checkBadge)
+                toggleCard.addView(toggleTextCol)
+
+                fun refreshToggleVisual() {
+                    toggleCard.background = GradientDrawable().apply {
+                        setColor(if (enableBlueLightGuard) Color.parseColor("#2A4A7C59") else Color.parseColor("#1AFFFFFF"))
+                        cornerRadius = dp(12).toFloat()
+                        setStroke(dp(1), if (enableBlueLightGuard) Color.parseColor("#807DD39E") else Color.parseColor("#33FFFFFF"))
+                    }
+                    checkBadge.text = if (enableBlueLightGuard) "✓" else ""
+                    checkBadge.setTextColor(Color.WHITE)
+                    checkBadge.background = GradientDrawable().apply {
+                        setColor(if (enableBlueLightGuard) Color.parseColor("#4CAF50") else Color.TRANSPARENT)
+                        cornerRadius = dp(6).toFloat()
+                        setStroke(dp(1), if (enableBlueLightGuard) Color.parseColor("#81C784") else Color.parseColor("#8899AA"))
+                    }
+                }
+                refreshToggleVisual()
+                toggleCard.setOnClickListener {
+                    enableBlueLightGuard = !enableBlueLightGuard
+                    refreshToggleVisual()
+                }
+                card.addView(toggleCard, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(12)
+                })
+            } else {
+                val dimHint = TextView(context).apply {
+                    text = KoreanTextWrapUtils.preventAwkwardWrap("※ 불·무드등을 켜기 어렵다면 화면 밝기를 꼭 낮춰서 봐주세요.")
+                    textSize = 11.5f
+                    setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED)
+                    setPadding(dp(2), 0, dp(2), dp(12))
+                }
+                card.addView(dimHint)
+            }
+        } else {
+            val litRoomCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#224CAF50"))
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), Color.parseColor("#6681C784"))
+                }
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+            }
+            litRoomCard.addView(TextView(context).apply {
+                text = KoreanTextWrapUtils.preventAwkwardWrap("☀️ 밝은 곳에서 보고 계시네요!")
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#B9F6CA"))
+            })
+            litRoomCard.addView(TextView(context).apply {
+                text = KoreanTextWrapUtils.preventAwkwardWrap(
+                    "오늘 밤 취침 개입 기준만 1회 미뤄둘게요. 내일 평소보다 늦게 일어나 푹 자면 취침 점수도 그대로 지켜드려요!"
+                )
+                textSize = 11.5f
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_SUB)
+                setLineSpacing(0f, 1.3f)
+                setPadding(0, dp(4), 0, 0)
+            })
+            card.addView(litRoomCard, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            })
+        }
+
+        fun applyPromise(
+            kind: com.example.itv.domain.sleep.TonightOverrideKind,
+            shiftMinutes: Int = 0,
+            toastMessage: String
+        ) {
+            val nowZdt = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault())
+            val nightDateIso = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy
+                .resolveNightDate(nowZdt)
+                .toString()
+            val trackerSnap = com.example.itv.infrastructure.observation.LightAndBrightnessTracker
+                .getInstance(context).snapshot.value
+            val baselineWakeMin = trackerSnap.recommendedBedtimeStartHour?.let { rh ->
+                val rm = trackerSnap.recommendedBedtimeStartMinute ?: 0
+                ((rh * 60 + rm + 8 * 60) % 1440 + 1440) % 1440
+            }
+            com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                context = context,
+                override = com.example.itv.domain.sleep.TonightBedtimeOverride(
+                    nightDateIso = nightDateIso,
+                    kind = kind,
+                    source = com.example.itv.domain.sleep.TonightOverrideSource.INTERVENTION_PROMISE,
+                    shiftMinutes = shiftMinutes,
+                    baselineExpectedWakeMinute = baselineWakeMin,
+                    createdAtWallMs = System.currentTimeMillis()
+                )
+            )
+            dismissCurrentDialog()
+            if (isDarkRoom && enableBlueLightGuard && GrayscaleOverlayController.hasPermission(context)) {
+                startWarmFilterMode(
+                    snoozeNote = "암실 눈 보호 중 · 무드등·방 불을 켜면 자동 해제",
+                    silentToast = true,
+                    autoRecoverOnLight = true
+                )
+                com.example.itv.presentation.components.ItvToast.show(
+                    context,
+                    "$toastMessage · 블루라이트 차단 ON (불 켜면 자동 해제)"
+                )
+            } else {
+                com.example.itv.presentation.components.ItvToast.show(context, toastMessage)
+            }
+            onConfirmed()
+        }
+
+        fun addDeferOption(title: String, sub: String, onClick: () -> Unit) {
+            val btn = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactileButtonBackground(
+                    context = context,
+                    fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_INSET_BG,
+                    strokeColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_BORDER,
+                    shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                    cornerRadiusDp = 14f
+                )
+                setPadding(dp(16), dp(12), dp(16), dp(13))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+            btn.addView(TextView(context).apply {
+                text = KoreanTextWrapUtils.preventAwkwardWrap(title)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
+            })
+            btn.addView(TextView(context).apply {
+                text = KoreanTextWrapUtils.preventAwkwardWrap(sub)
+                textSize = 11.5f
+                setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_MUTED)
+                setPadding(0, dp(3), 0, 0)
+            })
+            card.addView(btn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            })
+        }
+
+        addDeferOption(
+            title = "+1시간 미루기",
+            sub = "오늘 밤 취침 기준을 1시간 뒤로 옮겨요 (내일 자동 초기화)"
+        ) {
+            applyPromise(
+                kind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                shiftMinutes = 60,
+                toastMessage = "오늘 밤 취침 기준을 1시간 미뤘어요 🌙"
+            )
+        }
+
+        addDeferOption(
+            title = "+2시간 미루기",
+            sub = "오늘 밤 취침 기준을 2시간 뒤로 옮겨요 (내일 자동 초기화)"
+        ) {
+            applyPromise(
+                kind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                shiftMinutes = 120,
+                toastMessage = "오늘 밤 취침 기준을 2시간 미뤘어요 🌙"
+            )
+        }
+
+        addDeferOption(
+            title = "오늘 밤 취침 개입 쉬기",
+            sub = "취침 케어만 쉬고, 일반 숏폼 과몰입 코칭은 유지돼요"
+        ) {
+            applyPromise(
+                kind = com.example.itv.domain.sleep.TonightOverrideKind.SKIP_TONIGHT,
+                shiftMinutes = 0,
+                toastMessage = "오늘 밤 취침 개입을 쉬어갈게요"
+            )
+        }
+
+        val noteView = TextView(context).apply {
+            text = KoreanTextWrapUtils.preventAwkwardWrap(
+                "※ 내일 6시간 미만으로 너무 적게 자면 약속 미이행으로 점수가 차감될 수 있어요."
+            )
+            textSize = 11f
+            setTextColor(Color.parseColor("#E6B87A"))
+            setLineSpacing(0f, 1.25f)
+            setPadding(dp(4), dp(2), dp(4), 0)
+        }
+        card.addView(noteView)
+
+        scrollWrapper.addView(card)
+        root.addView(scrollWrapper)
+
+        if (containerHost != null) {
+            containerHost.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            currentDialogView = root
+        } else {
+            try {
+                wm.addView(root, overlayParams(true))
+                currentDialogView = root
+            } catch (_: Exception) {}
+        }
+    }
+
     companion object {
+        /** 무드등·간접조명 수준(15 lx 이상)이면 완전한 암실을 벗어난 것으로 인정해 화면 보호를 자동 해제 */
+        private const val MOOD_LAMP_SAFE_LUX = 15f
+
         @Volatile
         private var instance: BedtimeCareController? = null
 

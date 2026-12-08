@@ -144,7 +144,8 @@ object UserRewardStore {
     fun grantMissionReward(
         context: Context,
         isStrong: Boolean,
-        today: LocalDate = LocalDate.now()
+        today: LocalDate = LocalDate.now(),
+        durationOption: com.example.itv.domain.coaching.RestDurationOption = com.example.itv.domain.coaching.RestDurationOption.QUICK_30S
     ): RewardGrantResult {
         val p = prefs(context)
         val oldExp = p.getLong(KEY_TOTAL_EXP, 0L)
@@ -157,7 +158,8 @@ object UserRewardStore {
         val plan = DailyRestRewardPolicy.computeMissionReward(
             isStrong = isStrong,
             completedMissionsToday = completedToday,
-            currentLevel = oldReward.currentLevel
+            currentLevel = oldReward.currentLevel,
+            durationOption = durationOption
         )
 
         if (plan.dailyCapReached) {

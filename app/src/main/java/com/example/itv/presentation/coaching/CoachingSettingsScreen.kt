@@ -63,17 +63,11 @@ fun CoachingSettingsScreen(
     val isActuallyNotificationOnly = settings.interventionType == InterventionType.NOTIFICATION_ONLY || !hasOverlayPermission
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("코칭 설정", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = ItvGreen) },
-                navigationIcon = {
-                    TextButton(onClick = onNavigateBack) {
-                        Text("‹ 뒤로", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ItvGreen)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
+            com.example.itv.presentation.components.ItvSubScreenTopBar(
+                title = "코칭 설정",
+                onNavigateBack = onNavigateBack
             )
         },
         modifier = modifier.fillMaxSize()
@@ -203,51 +197,31 @@ private fun BedtimeCareSection(
     }
 
     if (showHelpDialog) {
-        AlertDialog(
-            onDismissRequest = { showHelpDialog = false },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("🌙", fontSize = 20.sp)
-                    Text("취침 개입 안내", fontWeight = FontWeight.Bold, color = ItvGreen)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "어두운 방에서 평소 취침 시간이 지났거나 직전에 잠들지 못하고 장시간 스마트폰을 사용할 때, 수면을 방해하지 않고 자연스럽게 잠자리에 들 수 있도록 돕는 3단계 수면 케어입니다.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, ItvLine)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text("🌙 3대 취침 케어 구성", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = ItvGreen)
-                            Text("1. 마음 비우기 노트: 잠들기 전 잡념이나 할 일을 메모하여 도파민 및 뇌 각성 완화", style = MaterialTheme.typography.bodySmall)
-                            Text("2. 화면 흑백 전환: 화려한 색채 자극을 줄여 눈 피로 완화 및 빠른 취침 유도", style = MaterialTheme.typography.bodySmall)
-                            Text("3. 수면 ASMR: 편안한 빗소리·백색소음으로 뇌파 안정", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    Text(
-                        "※ 스위치를 끄면 야간 시간대에도 취침 3분기 케어 대신 일반 휴식 코칭 미션이 제공됩니다.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showHelpDialog = false }) {
-                    Text("확인", fontWeight = FontWeight.Bold, color = ItvGreen)
-                }
+        com.example.itv.presentation.components.ItvTactileConfirmDialog(
+            onDismiss = { showHelpDialog = false },
+            title = "취침 개입 안내",
+            icon = "🌙",
+            confirmLabel = "확인했어요",
+            dismissLabel = null,
+            onConfirm = { showHelpDialog = false }
+        ) {
+            Text(
+                "어두운 방에서 평소 취침 시간이 지났거나 직전에 잠들지 못하고 스마트폰을 오래 볼 때, 수면을 방해하지 않고 자연스럽게 잠자리에 들도록 돕는 3단계 수면 케어예요.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            com.example.itv.presentation.components.ItvDialogInsetSection(
+                title = "3대 취침 케어 구성"
+            ) {
+                Text("1. 마음 비우기 노트: 잠들기 전 잡념이나 할 일을 메모해 뇌 각성을 낮춰요.", style = MaterialTheme.typography.bodySmall)
+                Text("2. 화면 흑백 전환: 강한 색채 자극을 줄여 눈 피로를 덜고 취침을 도와요.", style = MaterialTheme.typography.bodySmall)
+                Text("3. 수면 ASMR: 편안한 빗소리·백색소음으로 마음을 차분하게 가라앉혀요.", style = MaterialTheme.typography.bodySmall)
             }
-        )
+            Text(
+                "스위치를 끄면 야간 시간대에도 취침 3분기 케어 대신 일반 휴식 코칭 미션이 제공돼요.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 
     if (showTimePickerDialog) {
@@ -258,237 +232,202 @@ private fun BedtimeCareSection(
         }
         var currentMinute by remember { mutableStateOf(displayMinute) }
 
-        AlertDialog(
-            onDismissRequest = { showTimePickerDialog = false },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("⏰", fontSize = 20.sp)
-                    Text("평소 취침 시각 설정", fontWeight = FontWeight.Bold, color = ItvGreen)
-                }
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        "야간 취침 개입(3분기 케어)의 기준이 되는 평소 취침 시각을 설정합니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    // 모드 선택: 자동 vs 직접 지정
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            onClick = { selectedModeIsCustom = false },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (!selectedModeIsCustom) ItvGreen else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, if (!selectedModeIsCustom) ItvGreen else ItvLine),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "수면 기록 자동",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (!selectedModeIsCustom) Color.White else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = { selectedModeIsCustom = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selectedModeIsCustom) ItvGreen else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, if (selectedModeIsCustom) ItvGreen else ItvLine),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "직접 시각 지정",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (selectedModeIsCustom) Color.White else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-
-                    if (!selectedModeIsCustom) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = ItvMint),
-                            border = BorderStroke(1.dp, ItvLine)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("📊 수면 기록 기반 자동 추정", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = ItvGreen)
-                                Text(
-                                    "스마트폰 비사용 시간대와 수면 기록을 분석하여 일상 취침 패턴에 맞춰 유동적으로 취침 시간을 계산합니다.",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+        com.example.itv.presentation.components.ItvTactileConfirmDialog(
+            onDismiss = { showTimePickerDialog = false },
+            title = "평소 취침 시각 설정",
+            icon = "⏰",
+            confirmLabel = "저장",
+            dismissLabel = "취소",
+            onConfirm = {
+                if (selectedModeIsCustom) {
+                    val h24 = if (isAm) {
+                        if (currentHour12 == 12) 0 else currentHour12
                     } else {
-                        // 직접 시각 지정 UI (오전/오후, 시, 분)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, ItvLine)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                // AM/PM 토글
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Button(
-                                        onClick = { isAm = true },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isAm) ItvGreen else MaterialTheme.colorScheme.surface,
-                                            contentColor = if (isAm) Color.White else MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("오전 (AM)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    Button(
-                                        onClick = { isAm = false },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (!isAm) ItvGreen else MaterialTheme.colorScheme.surface,
-                                            contentColor = if (!isAm) Color.White else MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("오후 (PM)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
+                        if (currentHour12 == 12) 12 else currentHour12 + 12
+                    }
+                    onUpdateCustomBedtime(h24, currentMinute)
+                } else {
+                    onUpdateCustomBedtime(null, null)
+                }
+                ambientTracker.refreshBedtimeEstimates()
+                showTimePickerDialog = false
+            }
+        ) {
+            Text(
+                "야간 취침 개입(3분기 케어)의 기준이 되는 평소 취침 시각을 설정해요.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
-                                // 시간 및 분 선택
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    // 시 조절
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                currentHour12 = if (currentHour12 <= 1) 12 else currentHour12 - 1
-                                            }
-                                        ) { Text("◀", fontSize = 14.sp) }
-                                        Text(
-                                            text = "${currentHour12}시",
-                                            fontSize = 18.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 6.dp)
-                                        )
-                                        IconButton(
-                                            onClick = {
-                                                currentHour12 = if (currentHour12 >= 12) 1 else currentHour12 + 1
-                                            }
-                                        ) { Text("▶", fontSize = 14.sp) }
-                                    }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    // 분 조절
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                currentMinute = (currentMinute - 10 + 60) % 60
-                                            }
-                                        ) { Text("◀", fontSize = 14.sp) }
-                                        Text(
-                                            text = "${String.format("%02d", currentMinute)}분",
-                                            fontSize = 18.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 6.dp)
-                                        )
-                                        IconButton(
-                                            onClick = {
-                                                currentMinute = (currentMinute + 10) % 60
-                                            }
-                                        ) { Text("▶", fontSize = 14.sp) }
-                                    }
-                                }
-
-                                // 분 퀵 칩 (00분, 15분, 30분, 45분)
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    listOf(0, 15, 30, 45).forEach { m ->
-                                        val isSel = currentMinute == m
-                                        Surface(
-                                            onClick = { currentMinute = m },
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = if (isSel) ItvGreen else MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(1.dp, if (isSel) ItvGreen else ItvLine),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(modifier = Modifier.padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = "${String.format("%02d", m)}분",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            // 모드 선택: 자동 vs 직접 지정
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = { selectedModeIsCustom = false },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (!selectedModeIsCustom) ItvGreen else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, if (!selectedModeIsCustom) ItvGreen else ItvLine),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "수면 기록 자동",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (!selectedModeIsCustom) Color.White else MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (selectedModeIsCustom) {
-                            val h24 = if (isAm) {
-                                if (currentHour12 == 12) 0 else currentHour12
-                            } else {
-                                if (currentHour12 == 12) 12 else currentHour12 + 12
-                            }
-                            onUpdateCustomBedtime(h24, currentMinute)
-                        } else {
-                            onUpdateCustomBedtime(null, null)
-                        }
-                        ambientTracker.refreshBedtimeEstimates()
-                        showTimePickerDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ItvGreen)
+                Surface(
+                    onClick = { selectedModeIsCustom = true },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selectedModeIsCustom) ItvGreen else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, if (selectedModeIsCustom) ItvGreen else ItvLine),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text("저장", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTimePickerDialog = false }) {
-                    Text("취소")
+                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "직접 시각 지정",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selectedModeIsCustom) Color.White else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
-        )
+
+            if (!selectedModeIsCustom) {
+                com.example.itv.presentation.components.ItvDialogInsetSection(
+                    title = "수면 기록 기반 자동 추정"
+                ) {
+                    Text(
+                        "스마트폰 비사용 시간대와 수면 기록을 분석해 평소 취침 패턴에 맞춰 유연하게 계산해요.",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                // 직접 시각 지정 UI (오전/오후, 시, 분)
+                com.example.itv.presentation.components.ItvDialogInsetSection {
+                    // AM/PM 토글
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { isAm = true },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isAm) ItvGreen else MaterialTheme.colorScheme.surface,
+                                contentColor = if (isAm) Color.White else MaterialTheme.colorScheme.onSurface
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("오전 (AM)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { isAm = false },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (!isAm) ItvGreen else MaterialTheme.colorScheme.surface,
+                                contentColor = if (!isAm) Color.White else MaterialTheme.colorScheme.onSurface
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("오후 (PM)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    // 시간 및 분 선택
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        // 시 조절
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    currentHour12 = if (currentHour12 <= 1) 12 else currentHour12 - 1
+                                }
+                            ) { Text("◀", fontSize = 14.sp) }
+                            Text(
+                                text = "${currentHour12}시",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                            IconButton(
+                                onClick = {
+                                    currentHour12 = if (currentHour12 >= 12) 1 else currentHour12 + 1
+                                }
+                            ) { Text("▶", fontSize = 14.sp) }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        // 분 조절
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    currentMinute = (currentMinute - 10 + 60) % 60
+                                }
+                            ) { Text("◀", fontSize = 14.sp) }
+                            Text(
+                                text = "${String.format("%02d", currentMinute)}분",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                            IconButton(
+                                onClick = {
+                                    currentMinute = (currentMinute + 10) % 60
+                                }
+                            ) { Text("▶", fontSize = 14.sp) }
+                        }
+                    }
+
+                    // 분 퀵 칩 (00분, 15분, 30분, 45분)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        listOf(0, 15, 30, 45).forEach { m ->
+                            val isSel = currentMinute == m
+                            Surface(
+                                onClick = { currentMinute = m },
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isSel) ItvGreen else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, if (isSel) ItvGreen else ItvLine),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${String.format("%02d", m)}분",
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    Card(
+    com.example.itv.presentation.components.ItvTactileCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, ItvLine)
+        shape = RoundedCornerShape(18.dp),
+        containerColor = com.example.itv.presentation.components.ItvCardSurface,
+        borderColor = com.example.itv.presentation.components.ItvInkBorder,
+        shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -593,13 +532,12 @@ private fun BedtimeCareSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            OutlinedButton(
+                            com.example.itv.presentation.components.ItvTactileActionButton(
+                                text = "시각 변경",
                                 onClick = { showTimePickerDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Text("시각 변경", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                modifier = Modifier.width(86.dp)
+                            )
                         }
                     }
                 }
@@ -688,11 +626,15 @@ private fun BedtimeCareSection(
 
 @Composable
 private fun CoachingHeaderCard() {
-    Card(
+    com.example.itv.presentation.components.ItvTactileCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = ItvMint),
-        border = BorderStroke(1.dp, ItvLine)
+        containerColor = ItvMint,
+        borderColor = com.example.itv.presentation.components.ItvInkBorder,
+        shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -704,11 +646,11 @@ private fun CoachingHeaderCard() {
                 Text(
                     text = "나를 위한 맞춤 코칭",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     color = ItvGreen
                 )
                 Text(
-                    text = "숏폼 과몰입 방지를 위한 개입 방식, 캐릭터 말투, 취침 케어를 설정할 수 있습니다. 개입 강도는 상황에 맞춰 자동으로 조절됩니다.",
+                    text = "숏폼 과몰입을 줄이기 위한 개입 방식, 캐릭터 말투, 취침 케어를 고를 수 있어요. 개입 강도는 상황에 맞춰 자동으로 조절돼요.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -767,28 +709,24 @@ private fun InterventionModeSection(
         )
 
         if (isActuallyNotificationOnly) {
-            OutlinedButton(
+            com.example.itv.presentation.components.ItvTactileActionButton(
+                text = "알림 코칭 미리 테스트하기",
                 onClick = onTestNotificationCoaching,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, ItvGreen.copy(alpha = 0.65f)),
-                modifier = Modifier.fillMaxWidth().height(42.dp)
-            ) {
-                Text(
-                    text = "🔔 알림 코칭 미리 테스트하기",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ItvGreen
-                )
-            }
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         // 오버레이 권한이 비활성화되어 있는 경우 안내 배너
         if (!hasOverlayPermission) {
-            Card(
+            com.example.itv.presentation.components.ItvTactileCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)),
-                border = BorderStroke(1.dp, Color(0xFFFFE082))
+                shape = RoundedCornerShape(16.dp),
+                containerColor = Color(0xFFFFF8E1),
+                borderColor = Color(0xFFD99B26),
+                shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                borderWidth = 1.5.dp,
+                shadowOffsetX = 1.2.dp,
+                shadowOffsetY = 2.5.dp
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -895,11 +833,15 @@ private fun AutoIntensityPolicySection(
             )
         }
 
-        Card(
+        com.example.itv.presentation.components.ItvTactileCard(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = ItvMint),
-            border = BorderStroke(1.dp, ItvLine)
+            shape = RoundedCornerShape(16.dp),
+            containerColor = ItvMint,
+            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+            borderWidth = 1.6.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.dp
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -1014,11 +956,15 @@ private fun CoachingToneSection(
         }
 
         // 선택된 말투의 실제 대사 미리보기 카드
-        Card(
+        com.example.itv.presentation.components.ItvTactileCard(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, ItvLine)
+            shape = RoundedCornerShape(16.dp),
+            containerColor = com.example.itv.presentation.components.ItvCardSurface,
+            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+            borderWidth = 1.6.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.dp
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -1216,12 +1162,16 @@ private fun RestMissionListSection() {
             }
         } else {
             // 접혀 있을 때 요약 카드
-            Card(
+            com.example.itv.presentation.components.ItvTactileButton(
                 onClick = { expanded = true },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = ItvMint),
-                border = BorderStroke(1.dp, ItvLine)
+                shape = RoundedCornerShape(16.dp),
+                containerColor = ItvMint,
+                borderColor = com.example.itv.presentation.components.ItvInkBorder,
+                shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                borderWidth = 1.6.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),

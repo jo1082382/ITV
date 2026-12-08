@@ -192,12 +192,13 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
     }
 
     Box(Modifier.fillMaxSize()) {
+        com.example.itv.presentation.components.ItvToastHost(bottomOffset = 88.dp)
         Column(modifier.fillMaxSize()) {
             TextButton(onClick=onBack) { Text("‹ 설정으로 돌아가기") }
             Text("Jev 공동 테스트",Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.headlineSmall,
                 fontWeight=FontWeight.Bold,color=ItvGreen)
             PrimaryScrollableTabRow(selectedTabIndex=page,edgePadding=12.dp) {
-                listOf("연결","판단 설정","개입 기록","실시간 측정 테스트","확률 조정 표","카테고리 확률 테스트","개입 맥락·말풍선 테스트","도장·상자·편지·친구 미리보기").forEachIndexed { i,title ->
+                listOf("연결","판단 설정","개입 기록","진단 HUD","실시간 측정 테스트","확률 조정 표","카테고리 확률 테스트","개입 맥락·말풍선 테스트","도장·상자·편지·친구 미리보기").forEachIndexed { i,title ->
                     Tab(selected=page==i,onClick={page=i},text={Text(title)})
                 }
             }
@@ -212,10 +213,11 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                         0 -> ConnectionPage(vm,s,busy)
                         1 -> SettingsPage(vm,s,busy)
                         2 -> InterventionHistoryPage()
-                        3 -> ObservationTestPage(vm,busy)
-                        4 -> ProbabilityAdjustmentTablePage()
-                        5 -> CategoryProbabilityTestPage(vm,s,busy)
-                        6 -> InterventionContextBubbleTestPage(vm,s,busy)
+                        3 -> LongformObservationPage()
+                        4 -> ObservationTestPage(vm,busy)
+                        5 -> ProbabilityAdjustmentTablePage()
+                        6 -> CategoryProbabilityTestPage(vm,s,busy)
+                        7 -> InterventionContextBubbleTestPage(vm,s,busy)
                         else -> CalendarRewardPreviewTestPage(
                             simulatedStreak = previewSimulatedStreak,
                             onChangeSimulatedStreak = { previewSimulatedStreak = it },
@@ -334,22 +336,22 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                         val source = prompt.preferredSource
                         val msg = when (source) {
                             StreakProtectionSource.SHIELD ->
-                                "[미리보기] 강아지 껌 1개로 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
+                                "[미리보기] ${com.example.itv.presentation.components.ItvFeedbackCopy.streakProtected(StreakProtectionSource.SHIELD, prompt.priorStreak, prompt.pointCost)} (실제 데이터 미변경)"
                             StreakProtectionSource.POINTS ->
-                                "[미리보기] 🪙 ${prompt.pointCost} P로 강아지 껌을 건네 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
+                                "[미리보기] ${com.example.itv.presentation.components.ItvFeedbackCopy.streakProtected(StreakProtectionSource.POINTS, prompt.priorStreak, prompt.pointCost)} (실제 데이터 미변경)"
                             null -> null
                         }
                         if (msg != null) {
-                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            com.example.itv.presentation.components.ItvToast.success(context, msg)
                         }
                         source
                     } else {
                         val msg = if (prompt.canProtect) {
                             "[미리보기] 강아지 껌을 주지 않아 불꽃이 꺼졌어요 (실제 데이터 미변경)"
                         } else {
-                            "[미리보기] 강아지 껌·포인트가 부족해 불꽃이 꺼졌어요 (실제 데이터 미변경)"
+                            "[미리보기] 강아지 껌·포인트가 모자라 불꽃이 꺼졌어요 (실제 데이터 미변경)"
                         }
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        com.example.itv.presentation.components.ItvToast.warning(context, msg)
                         null
                     }
                 },
@@ -365,22 +367,17 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                 character = selectedStampCharacter,
                 onConfirmProtect = { source ->
                     previewStreakBreakPrompt = null
-                    val msg = when (source) {
-                        StreakProtectionSource.SHIELD ->
-                            "[미리보기] 강아지 껌 1개로 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
-                        StreakProtectionSource.POINTS ->
-                            "[미리보기] 🪙 ${prompt.pointCost} P로 강아지 껌을 건네 ${prompt.priorStreak}일 스트릭을 이어갔어요! (실제 데이터 미변경)"
-                    }
-                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    val msg = "[미리보기] ${com.example.itv.presentation.components.ItvFeedbackCopy.streakProtected(source, prompt.priorStreak, prompt.pointCost)} (실제 데이터 미변경)"
+                    com.example.itv.presentation.components.ItvToast.success(context, msg)
                 },
                 onDeclineBreak = {
                     previewStreakBreakPrompt = null
                     val msg = if (prompt.canProtect) {
-                        "[미리보기] 강아지 껌을 주지 않고 스트릭 초기화 선택 (실제 데이터 미변경)"
+                        "[미리보기] 강아지 껌을 주지 않고 스트릭을 초기화했어요 (실제 데이터 미변경)"
                     } else {
-                        "[미리보기] 강아지 껌·포인트 부족 안내 확인 완료"
+                        "[미리보기] 강아지 껌·포인트 부족 안내를 확인했어요"
                     }
-                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.info(context, msg)
                 }
             )
         }
@@ -426,18 +423,16 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                 currentUser = session.currentUser,
                 initialTab = session.initialTab,
                 onOpenAccountSettings = {
-                    android.widget.Toast.makeText(
+                    com.example.itv.presentation.components.ItvToast.info(
                         context,
-                        "실제 화면에서는 '설정 → 계정'으로 이동해 소셜 로그인을 진행해요.",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                        "실제 화면에서는 '설정 → 계정'으로 이동해 소셜 로그인을 진행해요"
+                    )
                 },
                 onRefresh = {
-                    android.widget.Toast.makeText(
+                    com.example.itv.presentation.components.ItvToast.info(
                         context,
-                        "미리보기 모드에서는 예시 데이터를 그대로 유지해요.",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                        "미리보기 모드에서는 예시 데이터를 그대로 유지해요"
+                    )
                 },
                 onDismiss = { previewFriendsSession = null },
                 actions = previewActions,
@@ -456,11 +451,10 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                     onSelectStyle = { style ->
                         val applied = StampInkStyleStore.selectStyle(context, style, realBestStreak)
                         if (applied) {
-                            android.widget.Toast.makeText(
+                            com.example.itv.presentation.components.ItvToast.success(
                                 context,
-                                "${style.emoji} '${style.title}'가 실제 캘린더에 적용되었어요!",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                                com.example.itv.presentation.components.ItvFeedbackCopy.stampStyleEquipped(style.title)
+                            )
                         }
                     },
                     onPreviewRitual = { tier, style ->
@@ -498,11 +492,10 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                     onSelectStyle = { style ->
                         if (StampInkStylePolicy.isUnlocked(style, session.simulatedStreak, simUnlockedIds)) {
                             previewSimulatedInkStyleId = style.id
-                            android.widget.Toast.makeText(
+                            com.example.itv.presentation.components.ItvToast.success(
                                 context,
-                                "[미리보기] ${style.emoji} '${style.title}' 적용 (실제 저장은 바뀌지 않아요)",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                                "[미리보기] ${com.example.itv.presentation.components.ItvFeedbackCopy.stampStyleEquipped(style.title)} (실제 저장 미변경)"
+                            )
                         }
                     },
                     onPreviewRitual = { tier, style ->
@@ -560,20 +553,18 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                     onSelectTitle = { reqLevel ->
                         if (LevelRewardStore.selectTitle(context, reqLevel, realReward.currentLevel)) {
                             val m = LevelRewardPolicy.MILESTONES.firstOrNull { it.requiredLevel == reqLevel }
-                            android.widget.Toast.makeText(
+                            com.example.itv.presentation.components.ItvToast.success(
                                 context,
-                                "${m?.titleEmoji.orEmpty()} '${m?.title.orEmpty()}' 칭호를 실제 적용했어요!",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                                com.example.itv.presentation.components.ItvFeedbackCopy.titleEquipped(m?.title.orEmpty())
+                            )
                         }
                     },
                     onSelectFrame = { frame ->
                         if (LevelRewardStore.selectProfileFrame(context, frame, realReward.currentLevel)) {
-                            android.widget.Toast.makeText(
+                            com.example.itv.presentation.components.ItvToast.success(
                                 context,
-                                "${frame.emoji} '${frame.title}' 테두리를 실제 적용했어요!",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                                com.example.itv.presentation.components.ItvFeedbackCopy.profileFrameEquipped(frame.title)
+                            )
                         }
                     },
                     onDismiss = { previewLevelRewardsSession = null }
@@ -603,19 +594,17 @@ private fun JevTestScreen(vm: JevTestViewModel,onBack: ()->Unit,modifier: Modifi
                     onSelectTitle = { reqLevel ->
                         previewSimulatedTitleLevel = reqLevel
                         val m = LevelRewardPolicy.MILESTONES.firstOrNull { it.requiredLevel == reqLevel }
-                        android.widget.Toast.makeText(
+                        com.example.itv.presentation.components.ItvToast.success(
                             context,
-                            "[미리보기] ${m?.titleEmoji.orEmpty()} '${m?.title.orEmpty()}' 칭호 장착 (실제 저장은 바뀌지 않아요)",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            "[미리보기] ${com.example.itv.presentation.components.ItvFeedbackCopy.titleEquipped(m?.title.orEmpty())} (실제 저장 미변경)"
+                        )
                     },
                     onSelectFrame = { frame ->
                         previewSimulatedFrameId = frame.id
-                        android.widget.Toast.makeText(
+                        com.example.itv.presentation.components.ItvToast.success(
                             context,
-                            "[미리보기] ${frame.emoji} '${frame.title}' 테두리 장착 (실제 저장은 바뀌지 않아요)",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            "[미리보기] ${com.example.itv.presentation.components.ItvFeedbackCopy.profileFrameEquipped(frame.title)} (실제 저장 미변경)"
+                        )
                     },
                     onDismiss = { previewLevelRewardsSession = null }
                 )
@@ -1960,6 +1949,394 @@ private fun ObservationTestPage(vm: JevTestViewModel, busy: Boolean) {
             Text("현재 전체 측정값으로 Jev 확률 요청 (토큰 1회)")
         }
     }
+
+    FlexibleBedtimePhase1TestSection(
+        onRefreshSnapshot = { snapshot = takeProbabilitySnapshot(context, vm, trials) }
+    )
+}
+
+@Composable
+private fun FlexibleBedtimePhase1TestSection(
+    onRefreshSnapshot: () -> Unit
+) {
+    val context = LocalContext.current
+    val overrideRev by com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.revision.collectAsState()
+    val alarmRev by com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.revision.collectAsState()
+    val ambient by com.example.itv.infrastructure.observation.LightAndBrightnessTracker.getInstance(context).snapshot.collectAsState()
+    var localRefreshTick by remember { mutableLongStateOf(0L) }
+
+    val nowZdt = remember(overrideRev, alarmRev, localRefreshTick) {
+        java.time.ZonedDateTime.now(ZoneId.systemDefault())
+    }
+    val nightDateIso = remember(nowZdt) {
+        com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.resolveNightDate(nowZdt).toString()
+    }
+    val usualWakeH = remember(ambient) {
+        ambient.recommendedBedtimeStartHour?.let { rh ->
+            val rm = ambient.recommendedBedtimeStartMinute ?: 0
+            (((rh * 60 + rm + 8 * 60) % 1440) + 1440) % 1440 / 60
+        } ?: 7
+    }
+    val usualWakeM = remember(ambient) {
+        ambient.recommendedBedtimeStartHour?.let { rh ->
+            val rm = ambient.recommendedBedtimeStartMinute ?: 0
+            (((rh * 60 + rm + 8 * 60) % 1440) + 1440) % 1440 % 60
+        } ?: 30
+    }
+
+    val activeOverride = remember(overrideRev, nowZdt) {
+        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.getActiveOverride(context, nowZdt)
+    }
+    val autoSyncAlarm = remember(overrideRev) {
+        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.isAutoSyncAlarmEnabled(context)
+    }
+    val debugIrregular = remember(overrideRev) {
+        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.getDebugForceIrregular(context)
+    }
+    val alarmSnap = remember(alarmRev, overrideRev, localRefreshTick, usualWakeH, usualWakeM) {
+        com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.readAlarmSnapshot(
+            context = context,
+            now = nowZdt,
+            usualExpectedWakeHour = usualWakeH,
+            usualExpectedWakeMinute = usualWakeM
+        )
+    }
+
+    val rawOsText = remember(alarmSnap) {
+        val ms = alarmSnap.rawOsAlarm.triggerTimeWallMs
+        if (ms == null) {
+            "없음 (AlarmManager.nextAlarmClock = null)"
+        } else {
+            val zdt = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
+            val pkg = alarmSnap.rawOsAlarm.creatorPackage ?: "패키지 비공개"
+            "%s %02d:%02d (%s)".format(zdt.toLocalDate(), zdt.hour, zdt.minute, pkg)
+        }
+    }
+
+    // A안 사후 악용 검증 실시간 비교 시뮬레이션 (02:00 취침, 평소 23:30 기준)
+    val honoredSim = remember {
+        com.example.itv.domain.records.DailyHealthEvaluator.evaluate(
+            com.example.itv.domain.records.DailyHealthContext(
+                date = LocalDate.now().minusDays(1),
+                isToday = false,
+                isFinalized = true,
+                bedtimeMinute = 2 * 60,
+                wakeupMinute = 9 * 60,
+                sleepDurationMinutes = 420.0,
+                baselineBedtimeMinute = 23 * 60 + 30,
+                recommendedBedtimeMinute = 23 * 60 + 30,
+                recommendedBedtimeEndMinute = 0 * 60 + 30,
+                tonightOverrideSource = com.example.itv.domain.sleep.TonightOverrideSource.INTERVENTION_PROMISE,
+                tonightOverrideKind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                tonightOverrideShiftMinutes = 120
+            )
+        )
+    }
+    val abusedSim = remember {
+        com.example.itv.domain.records.DailyHealthEvaluator.evaluate(
+            com.example.itv.domain.records.DailyHealthContext(
+                date = LocalDate.now().minusDays(1),
+                isToday = false,
+                isFinalized = true,
+                bedtimeMinute = 2 * 60,
+                wakeupMinute = 6 * 60 + 30,
+                sleepDurationMinutes = 270.0,
+                baselineBedtimeMinute = 23 * 60 + 30,
+                recommendedBedtimeMinute = 23 * 60 + 30,
+                recommendedBedtimeEndMinute = 0 * 60 + 30,
+                tonightOverrideSource = com.example.itv.domain.sleep.TonightOverrideSource.INTERVENTION_PROMISE,
+                tonightOverrideKind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                tonightOverrideShiftMinutes = 120
+            )
+        )
+    }
+
+    TestSection("🌙 취침 일정 유연화 · 알람 연동 테스트 (A/B/C/D)") {
+        // 1. C안: OS 알람 조회 & Mock 알람 주입 테스트
+        Text(
+            "1. C안 · 시스템 기상 알람 연동 (AlarmManager.getNextAlarmClock)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = ItvGreen
+        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("실제 기기 OS 알람: $rawOsText", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "현재 평가 대상: " + if (alarmSnap.mockAlarm != null) {
+                        "Mock %02d:%02d (${alarmSnap.mockAlarm.packageName})".format(
+                            alarmSnap.mockAlarm.hour, alarmSnap.mockAlarm.minute
+                        )
+                    } else {
+                        "실제 OS 알람 사용 중"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "필터·판정: ${alarmSnap.evaluation.filterReason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (alarmSnap.evaluation.shouldSuggestSync) ItvGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                alarmSnap.evaluation.suggestionText?.let {
+                    Text("제안 문구: $it", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.setMockAlarm(context, 9, 30)
+                localRefreshTick++
+                onRefreshSnapshot()
+            }) { Text("Mock 09:30") }
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.setMockAlarm(context, 10, 30)
+                localRefreshTick++
+                onRefreshSnapshot()
+            }) { Text("Mock 10:30") }
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.setMockAlarm(context, 6, 0)
+                localRefreshTick++
+                onRefreshSnapshot()
+            }) { Text("Mock 06:00") }
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.setMockAlarm(context, 15, 0)
+                localRefreshTick++
+                onRefreshSnapshot()
+            }) { Text("Mock 15:00(제외)") }
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.clearMockAlarm(context)
+                localRefreshTick++
+                onRefreshSnapshot()
+            }) { Text("Mock 해제") }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = {
+                    com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                        .setAutoSyncAlarmEnabled(context, !autoSyncAlarm)
+                    localRefreshTick++
+                    onRefreshSnapshot()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (autoSyncAlarm) "자동 연동: ON" else "자동 연동: OFF")
+            }
+            Button(
+                enabled = alarmSnap.evaluation.isValidWakeAlarm && alarmSnap.evaluation.alarmHour != null,
+                onClick = {
+                    val ev = alarmSnap.evaluation
+                    if (ev.alarmHour != null && ev.alarmMinute != null) {
+                        com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                            context = context,
+                            override = com.example.itv.domain.sleep.TonightBedtimeOverride(
+                                nightDateIso = nightDateIso,
+                                kind = com.example.itv.domain.sleep.TonightOverrideKind.CUSTOM_WAKE_TIME,
+                                source = com.example.itv.domain.sleep.TonightOverrideSource.SYSTEM_ALARM,
+                                customWakeHour = ev.alarmHour,
+                                customWakeMinute = ev.alarmMinute,
+                                baselineExpectedWakeMinute = usualWakeH * 60 + usualWakeM,
+                                createdAtWallMs = System.currentTimeMillis()
+                            )
+                        )
+                        localRefreshTick++
+                        onRefreshSnapshot()
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("감지 알람 적용")
+            }
+        }
+
+        HorizontalDivider()
+
+        // 2. B안 & A안: 1회 변경 + 취침 케어 4분기 팝업 직접 테스트
+        Text(
+            "2. B안/A안 · 오늘 밤 1회 변경 & 취침 케어 4분기",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = ItvGreen
+        )
+        Text(
+            text = "현재 적용 상태: " + (activeOverride?.let {
+                "${it.shortLabel()} (출처: ${it.source.name}, 주기: ${it.nightDateIso})"
+            } ?: "없음 (평소 패턴)") +
+                "\n실시간 센서 반영: ${ambient.tonightOverrideLabel ?: "없음"} · 취침케어 쉬기=${ambient.isBedtimeCareSkippedTonight}",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                    context,
+                    com.example.itv.domain.sleep.TonightBedtimeOverride(
+                        nightDateIso = nightDateIso,
+                        kind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                        source = com.example.itv.domain.sleep.TonightOverrideSource.SLEEP_TAB,
+                        shiftMinutes = 60,
+                        baselineExpectedWakeMinute = usualWakeH * 60 + usualWakeM,
+                        createdAtWallMs = System.currentTimeMillis()
+                    )
+                )
+                onRefreshSnapshot()
+            }) { Text("B: +1시간") }
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                    context,
+                    com.example.itv.domain.sleep.TonightBedtimeOverride(
+                        nightDateIso = nightDateIso,
+                        kind = com.example.itv.domain.sleep.TonightOverrideKind.SHIFT_MINUTES,
+                        source = com.example.itv.domain.sleep.TonightOverrideSource.INTERVENTION_PROMISE,
+                        shiftMinutes = 120,
+                        baselineExpectedWakeMinute = usualWakeH * 60 + usualWakeM,
+                        createdAtWallMs = System.currentTimeMillis()
+                    )
+                )
+                onRefreshSnapshot()
+            }) { Text("A: 늦잠약속 +2h") }
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.setOverride(
+                    context,
+                    com.example.itv.domain.sleep.TonightBedtimeOverride(
+                        nightDateIso = nightDateIso,
+                        kind = com.example.itv.domain.sleep.TonightOverrideKind.SKIP_TONIGHT,
+                        source = com.example.itv.domain.sleep.TonightOverrideSource.INTERVENTION_PROMISE,
+                        baselineExpectedWakeMinute = usualWakeH * 60 + usualWakeM,
+                        createdAtWallMs = System.currentTimeMillis()
+                    )
+                )
+                onRefreshSnapshot()
+            }) { Text("A: 오늘 쉬기") }
+            OutlinedButton(onClick = {
+                com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.clearActiveOverride(context, nowZdt)
+                onRefreshSnapshot()
+            }) { Text("초기화") }
+        }
+        Button(
+            onClick = {
+                com.example.itv.presentation.sleep.BedtimeCareController.getInstance(context)
+                    .showBedtimeCareDialog(
+                        containerHost = null,
+                        bedtimePassedMinutes = 25,
+                        continuousMinutes = 18.0,
+                        jevProbabilityDiff = 0.08,
+                        startExpanded = true,
+                        onOutcome = { outcome ->
+                            com.example.itv.presentation.components.ItvToast.info(
+                                context,
+                                "취침 케어 선택 결과: ${outcome.name}"
+                            )
+                            onRefreshSnapshot()
+                        }
+                    )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("취침 케어 4분기 팝업 직접 테스트 (4번: 내일 늦게 일어나요)")
+        }
+
+        HorizontalDivider()
+
+        // 3. D안: 불규칙 수면 패턴 시뮬레이션
+        Text(
+            "3. D안 · 불규칙 패턴 환경·자세 중심 모드",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = ItvGreen
+        )
+        Text(
+            "실시간 적용: isIrregular=${ambient.isIrregularBedtimePattern} · 편차=${ambient.bedtimeSpreadMinutes?.let { "±${it}분" } ?: "수집중"} · 점수=${ambient.bedtimeScore} (${ambient.bedtimeScoreBreakdown})",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            @Composable
+            fun IrregularBtn(label: String, target: Boolean?) {
+                val active = debugIrregular == target
+                if (active) {
+                    Button(
+                        onClick = {
+                            com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                .setDebugForceIrregular(context, target)
+                            onRefreshSnapshot()
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) { Text(label, maxLines = 1) }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                                .setDebugForceIrregular(context, target)
+                            onRefreshSnapshot()
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) { Text(label, maxLines = 1) }
+                }
+            }
+            IrregularBtn("실제 기록", null)
+            IrregularBtn("불규칙 강제", true)
+            IrregularBtn("규칙 강제", false)
+        }
+
+        HorizontalDivider()
+
+        // 4. A안 사후 악용 검증 점수 시뮬레이션 비교
+        Text(
+            "4. A안 사후 악용 검증 점수 비교 (평소 23:30 → 02:00 취침 시뮬)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = ItvGreen
+        )
+        val honoredSleepScore = honoredSim.axes.firstOrNull { it.id == "sleep" }
+        val abusedSleepScore = abusedSim.axes.firstOrNull { it.id == "sleep" }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "✅ 약속 이행 (02:00~09:00 · 7.0h): 수면축 ${honoredSleepScore?.score ?: 0}점 (${honoredSleepScore?.summary ?: ""})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ItvGreen,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "⚠️ 약속 악용 (02:00~06:30 · 4.5h): 수면축 ${abusedSleepScore?.score ?: 0}점 (${abusedSleepScore?.summary ?: ""})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold
+                )
+                abusedSim.cautions.firstOrNull { it.contains("미뤘지만") }?.let {
+                    Text("→ $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -2033,7 +2410,7 @@ private fun InterventionHistoryPage() {
             OutlinedButton(
                 onClick = {
                     val res = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(context, isStrong = false)
-                    android.widget.Toast.makeText(context, "+${res.expGained} EXP, +${res.pointsGained} P 지급 (Lv.${res.newLevel})", android.widget.Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.success(context, "+${res.expGained} EXP, +${res.pointsGained} P를 챙겼어요 (Lv.${res.newLevel})")
                     refreshTick = android.os.SystemClock.elapsedRealtime()
                 },
                 modifier = Modifier.weight(1f)
@@ -2043,7 +2420,7 @@ private fun InterventionHistoryPage() {
             OutlinedButton(
                 onClick = {
                     val res = com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(context, isStrong = true)
-                    android.widget.Toast.makeText(context, "+${res.expGained} EXP, +${res.pointsGained} P 지급 (Lv.${res.newLevel})", android.widget.Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.success(context, "+${res.expGained} EXP, +${res.pointsGained} P를 챙겼어요 (Lv.${res.newLevel})")
                     refreshTick = android.os.SystemClock.elapsedRealtime()
                 },
                 modifier = Modifier.weight(1f)
@@ -2165,7 +2542,7 @@ private fun LongformObservationPage() {
                     val success = com.example.itv.presentation.coaching.LongformDiagnosticHud.show(context)
                     if (success) {
                         hudShowing = true
-                        android.widget.Toast.makeText(context, "실시간 플로팅 HUD가 활성화되었습니다. 다른 앱을 실행해보세요!", android.widget.Toast.LENGTH_SHORT).show()
+                        com.example.itv.presentation.components.ItvToast.success(context, "실시간 플로팅 HUD를 켰어요. 다른 앱을 실행해 보세요")
                     } else {
                         hasHudPermissions = com.example.itv.presentation.coaching.LongformDiagnosticHud.hasRequiredPermissions(context)
                     }
@@ -3252,15 +3629,15 @@ private fun CalendarRewardPreviewTestPage(
                         preferRealData = false
                     )
                     val posted = WeeklyMailboxNotificationCoordinator.sendTestNotification(context, sample)
-                    android.widget.Toast.makeText(
-                        context,
-                        if (posted) {
+                    ItvToast.show(
+                        context = context,
+                        message = if (posted) {
                             "주간 편지 테스트 알림을 보냈어요. 알림을 눌러 우편함 이동을 확인해 보세요."
                         } else {
                             "알림 권한 또는 '주간 코치 편지' 채널이 꺼져 있어 발송하지 못했어요."
                         },
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                        tone = if (posted) ItvToastTone.SUCCESS else ItvToastTone.WARNING
+                    )
                 }
             },
             modifier = Modifier.fillMaxWidth()
@@ -3710,11 +4087,10 @@ private fun CalendarRewardPreviewTestPage(
                         onCheckedChange = { checked ->
                             com.example.itv.infrastructure.subscription.SubscriptionEntitlementStore
                                 .setDevPreviewPlusActive(ctx, checked)
-                            android.widget.Toast.makeText(
+                            com.example.itv.presentation.components.ItvToast.info(
                                 ctx,
-                                if (checked) "✦ ITV Plus 시뮬레이션을 켰어요!" else "일반 무료 회원 상태로 전환했어요 (미보유 Plus 아이템 자동 폴백)",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                                if (checked) "ITV Plus 시뮬레이션을 켰어요" else "일반 무료 회원 상태로 전환했어요 (미보유 Plus 아이템 자동 폴백)"
+                            )
                         }
                     )
                 }
@@ -3752,11 +4128,10 @@ private fun CalendarRewardPreviewTestPage(
                         expGain = 0L,
                         pointGain = 1000L
                     )
-                    android.widget.Toast.makeText(
+                    com.example.itv.presentation.components.ItvToast.success(
                         ctx,
-                        "🪙 +${res.pointsGained} P 지급 완료 (현재 ${res.currentPoints} P)",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                        "+${res.pointsGained} P를 챙겼어요 (현재 ${res.currentPoints} P)"
+                    )
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -3771,7 +4146,7 @@ private fun CalendarRewardPreviewTestPage(
             OutlinedButton(
                 onClick = {
                     com.example.itv.infrastructure.customization.AppCustomizationStore.resetSeasonTrialForTesting(ctx)
-                    android.widget.Toast.makeText(ctx, "🎁 현재 달 계절 7일 무료 체험을 다시 시작했어요!", android.widget.Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.success(ctx, "이번 달 계절 7일 무료 체험을 다시 시작했어요")
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -3780,7 +4155,7 @@ private fun CalendarRewardPreviewTestPage(
             OutlinedButton(
                 onClick = {
                     com.example.itv.infrastructure.customization.AppCustomizationStore.expireSeasonTrialForTesting(ctx)
-                    android.widget.Toast.makeText(ctx, "⌛ 첫 계절 7일 체험을 만료시켰어요 (미보유 시 기본 배경 복귀)", android.widget.Toast.LENGTH_SHORT).show()
+                    com.example.itv.presentation.components.ItvToast.info(ctx, "첫 계절 7일 체험을 만료했어요 (미보유 시 기본 배경 복귀)")
                 },
                 modifier = Modifier.weight(1f)
             ) {

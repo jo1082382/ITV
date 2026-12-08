@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -536,6 +538,7 @@ fun ItvTactileDialog(
                 }
             }
         }
+        ItvToastHost(bottomOffset = 88.dp, isDialogOverlay = true)
     }
 }
 
@@ -577,4 +580,273 @@ fun ItvDialogInsetSection(
         }
     }
 }
+
+/**
+ * ITV 전 서브 화면(계정 관리·코칭 설정·고객센터·권한·사용 리포트 등)에서 공통 사용하는 상단 바.
+ *
+ * 뒤로가기 버튼 문구("‹ 뒤로"), 택타일 버튼 스타일, 제목 폰트/색상, 상태바 여백을
+ * 전 화면에서 동일하게 통일합니다.
+ */
+@Composable
+fun ItvSubScreenTopBar(
+    title: String,
+    onNavigateBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backLabel: String = "‹ 뒤로",
+    titleBadge: (@Composable () -> Unit)? = null,
+    actions: (@Composable RowScope.() -> Unit)? = null
+) {
+    val isDark = LocalDarkTheme.current
+    val titleColor = if (isDark) Color(0xFF9BE6BC) else ItvGreen
+    val bgColor = MaterialTheme.colorScheme.background
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(bgColor)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ItvTactileButton(
+                onClick = onNavigateBack,
+                shape = RoundedCornerShape(12.dp),
+                containerColor = ItvCardSurface,
+                contentColor = titleColor,
+                borderColor = ItvInkBorder,
+                shadowColor = ItvInkShadow,
+                borderWidth = 1.4.dp,
+                shadowOffsetX = 1.dp,
+                shadowOffsetY = 2.dp
+            ) {
+                Text(
+                    text = backLabel,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = titleColor,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 17.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                titleBadge?.invoke()
+            }
+
+            if (actions != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    content = actions
+                )
+            }
+        }
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = ItvLine.copy(alpha = if (isDark) 0.55f else 0.78f)
+        )
+    }
+}
+
+/**
+ * ITV 기본 `AlertDialog`를 대체하는 통일된 택타일 확인/안내/입력 다이얼로그.
+ *
+ * [ItvTactileDialog] 위에 일관된 확인/취소 2버튼 푸터를 제공합니다.
+ */
+@Composable
+fun ItvTactileConfirmDialog(
+    onDismiss: () -> Unit,
+    title: String,
+    subtitle: String? = null,
+    icon: String? = null,
+    message: String? = null,
+    confirmLabel: String = "확인",
+    onConfirm: () -> Unit = onDismiss,
+    dismissLabel: String? = "취소",
+    confirmDestructive: Boolean = false,
+    confirmEnabled: Boolean = true,
+    showTopCloseButton: Boolean = false,
+    content: (@Composable ColumnScope.() -> Unit)? = null
+) {
+    val isDark = LocalDarkTheme.current
+    val textInk = MaterialTheme.colorScheme.onSurface
+    val confirmBg = when {
+        !confirmEnabled -> ItvInsetSurface
+        confirmDestructive -> Color(0xFFC8433A)
+        else -> ItvGreen
+    }
+    val confirmFg = if (!confirmEnabled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        Color.White
+    }
+
+    ItvTactileDialog(
+        onDismiss = onDismiss,
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        showTopCloseButton = showTopCloseButton,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!dismissLabel.isNullOrBlank()) {
+                    ItvTactileButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = ItvCardSurface,
+                        contentColor = textInk,
+                        borderColor = ItvInkBorder,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.5.dp,
+                        shadowOffsetX = 1.dp,
+                        shadowOffsetY = 2.dp,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = dismissLabel,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                ItvTactileButton(
+                    onClick = onConfirm,
+                    enabled = confirmEnabled,
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = confirmBg,
+                    contentColor = confirmFg,
+                    borderColor = if (confirmEnabled) ItvInkBorder else ItvLine,
+                    shadowColor = if (confirmEnabled) ItvInkShadow else Color.Transparent,
+                    borderWidth = 1.6.dp,
+                    shadowOffsetX = 1.5.dp,
+                    shadowOffsetY = 2.5.dp,
+                    modifier = Modifier.weight(if (!dismissLabel.isNullOrBlank()) 1.15f else 1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = confirmLabel,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = confirmFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    ) {
+        if (!message.isNullOrBlank()) {
+            Text(
+                text = message,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = if (isDark) Color(0xFFDCE7DF) else Color(0xFF3A3530)
+            )
+        }
+        content?.invoke(this)
+    }
+}
+
+/**
+ * 서브 화면의 기본 `OutlinedButton`/`Button`을 대체하는 일관된 택타일 액션 버튼.
+ */
+@Composable
+fun ItvTactileActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+    destructive: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+) {
+    val isDark = LocalDarkTheme.current
+    val containerColor = when {
+        !enabled -> ItvInsetSurface
+        destructive && primary -> Color(0xFFC8433A)
+        destructive -> if (isDark) Color(0xFF331D1C) else Color(0xFFFFF1F0)
+        primary -> ItvGreen
+        else -> ItvCardSurface
+    }
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        destructive && primary -> Color.White
+        destructive -> if (isDark) Color(0xFFFF8F85) else Color(0xFFC8433A)
+        primary -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val borderColor = when {
+        !enabled -> ItvLine
+        destructive && !primary -> if (isDark) Color(0xFF8C4540) else Color(0xFFD67A73)
+        else -> ItvInkBorder
+    }
+
+    ItvTactileButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        containerColor = containerColor,
+        contentColor = contentColor,
+        borderColor = borderColor,
+        shadowColor = if (enabled) ItvInkShadow else Color.Transparent,
+        borderWidth = 1.5.dp,
+        shadowOffsetX = 1.2.dp,
+        shadowOffsetY = 2.5.dp,
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(contentPadding),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                fontSize = 13.5.sp,
+                fontWeight = if (primary) FontWeight.ExtraBold else FontWeight.Bold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 

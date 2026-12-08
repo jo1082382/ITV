@@ -8,7 +8,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -67,9 +66,12 @@ object NightGentleAlertController {
             bannerView = null
         }
 
-        // 1. 야간 수면 배너인 경우에만 HUD 강아지 얼굴을 눈 감은 수면 모드로 전환
+        // 1. 야간 수면 배너인 경우에만 HUD / 미니 멍 강아지 얼굴을 눈 감은 수면 모드로 전환
         if (switchHudToSleeping && LongformDiagnosticHud.isShowing) {
             LongformDiagnosticHud.setSleepingState(true)
+        }
+        if (switchHudToSleeping && com.example.itv.presentation.coaching.MiniMungOverlay.isShowing) {
+            com.example.itv.presentation.coaching.MiniMungOverlay.setSleepingState(true)
         }
 
         val dp = appCtx.resources.displayMetrics.density
@@ -85,18 +87,27 @@ object NightGentleAlertController {
             clipToPadding = false
         }
 
-        val strokeColor = runCatching { Color.parseColor(borderColorHex) }
-            .getOrElse { Color.parseColor("#77B197FC") }
+        val strokeColor = if (borderColorHex == "#77B197FC") {
+            com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_PILL_DEFAULT_STROKE
+        } else {
+            runCatching { Color.parseColor(borderColorHex) }
+                .getOrElse { com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_PILL_DEFAULT_STROKE }
+        }
         val pillLayout = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(14.dp(), 8.dp(), 16.dp(), 8.dp())
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F214171E"))
-                cornerRadius = 20f * dp
-                setStroke(1.dp(), strokeColor)
-            }
-            elevation = 10f * dp
+            setPadding(14.dp(), 9.dp(), 16.dp(), 10.dp())
+            background = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.tactilePaperCard(
+                context = appCtx,
+                cornerRadiusDp = 20f,
+                fillColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_PILL_BG,
+                strokeColor = strokeColor,
+                shadowColor = com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_SHADOW,
+                strokeWidthDp = 1.4f,
+                shadowOffsetXDp = 1.5f,
+                shadowOffsetYDp = 3f,
+            )
+            elevation = 8f * dp
         }
 
         // 아이콘: 커스텀 강아지 비트맵 우선, 없으면 기본 리소스(눈 감은 강아지)
@@ -117,11 +128,11 @@ object NightGentleAlertController {
         val bannerText = TextView(appCtx).apply {
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F1F3F5"))
+            setTextColor(com.example.itv.presentation.coaching.ItvOverlayTactileStyle.NIGHT_TEXT_PRIMARY)
             text = customMessage ?: if (isTestMode) {
-                "🌙 취침 시간 30초 경과 · 이번 판/영상 끝나면 쉬어볼까요?"
+                "취침 시간 30초 경과 · 이번 판·영상 끝나면 쉬어볼까요?"
             } else {
-                "🌙 취침 전 30분 연속 이용 중 · 이번 판/영상 끝나면 쉬어볼까요?"
+                "취침 전 30분 연속 이용 중 · 이번 판·영상 끝나면 쉬어볼까요?"
             }
         }
         pillLayout.addView(bannerText)

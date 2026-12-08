@@ -49,10 +49,10 @@ class LoginViewModel(
             val result = CloudSyncRepository.backupAllToCloud(context, currentUser.value)
             result.fold(
                 onSuccess = {
-                    _uiState.value = AuthUiState.Success("6개월 기록과 설정이 클라우드에 안전하게 백업되었습니다.")
+                    _uiState.value = AuthUiState.Success("6개월 기록과 설정을 클라우드에 안전하게 백업했어요")
                 },
                 onFailure = { err ->
-                    _uiState.value = AuthUiState.Error(err.localizedMessage ?: "클라우드 백업에 실패했습니다.")
+                    _uiState.value = AuthUiState.Error(err.localizedMessage ?: "클라우드 백업을 완료하지 못했어요")
                 }
             )
         }
@@ -66,8 +66,8 @@ class LoginViewModel(
             )
             val result = authService.signInAsGuest()
             result.fold(
-                onSuccess = { _uiState.value = AuthUiState.Success("게스트로 시작했습니다.") },
-                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "게스트 로그인 실패") }
+                onSuccess = { _uiState.value = AuthUiState.Success("게스트로 시작했어요") },
+                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "게스트로 시작하지 못했어요") }
             )
         }
     }
@@ -80,8 +80,8 @@ class LoginViewModel(
             )
             val result = authService.signInWithGoogle(idToken)
             result.fold(
-                onSuccess = { _uiState.value = AuthUiState.Success("구글 계정으로 로그인되었습니다.") },
-                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "구글 로그인 실패") }
+                onSuccess = { _uiState.value = AuthUiState.Success("구글 계정으로 로그인했어요") },
+                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "구글 로그인을 완료하지 못했어요") }
             )
         }
     }
@@ -105,15 +105,15 @@ class LoginViewModel(
                         mergeLocalGuestData = false
                     )
                     result.fold(
-                        onSuccess = { _uiState.value = AuthUiState.Success("카카오 계정으로 로그인되었습니다.") },
-                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "카카오 로그인 실패") }
+                        onSuccess = { _uiState.value = AuthUiState.Success("카카오 계정으로 로그인했어요") },
+                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "카카오 로그인을 완료하지 못했어요") }
                     )
                 },
                 onFailure = { error ->
                     if (error is ClientError && error.reason == ClientErrorCause.Cancelled) {
                         _uiState.value = AuthUiState.Idle
                     } else {
-                        _uiState.value = AuthUiState.Error(error.localizedMessage ?: "카카오 로그인 실패")
+                        _uiState.value = AuthUiState.Error(error.localizedMessage ?: "카카오 로그인을 완료하지 못했어요")
                     }
                 }
             )
@@ -139,12 +139,12 @@ class LoginViewModel(
                         mergeLocalGuestData = false
                     )
                     result.fold(
-                        onSuccess = { _uiState.value = AuthUiState.Success("네이버 계정으로 로그인되었습니다.") },
-                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "네이버 로그인 실패") }
+                        onSuccess = { _uiState.value = AuthUiState.Success("네이버 계정으로 로그인했어요") },
+                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "네이버 로그인을 완료하지 못했어요") }
                     )
                 },
                 onFailure = { error ->
-                    val msg = error.localizedMessage ?: "네이버 로그인 실패"
+                    val msg = error.localizedMessage ?: "네이버 로그인을 완료하지 못했어요"
                     if (msg.contains("cancel", ignoreCase = true) || msg.contains("취소", ignoreCase = true)) {
                         _uiState.value = AuthUiState.Idle
                     } else {
@@ -165,9 +165,9 @@ class LoginViewModel(
             result.fold(
                 onSuccess = { profile ->
                     val accountDesc = profile.email?.let { " ($it)" } ?: ""
-                    _uiState.value = AuthUiState.Success("구글 본계정$accountDesc 으로 연동 및 클라우드 백업이 완료되었습니다!")
+                    _uiState.value = AuthUiState.Success("구글 계정${accountDesc} 연동과 기록 백업을 마쳤어요")
                 },
-                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "계정 연동 실패") }
+                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "계정 연동을 완료하지 못했어요") }
             )
         }
     }
@@ -193,16 +193,16 @@ class LoginViewModel(
                     result.fold(
                         onSuccess = { linked ->
                             val desc = linked.email?.let { " ($it)" } ?: ""
-                            _uiState.value = AuthUiState.Success("카카오 계정$desc 으로 연동 및 클라우드 백업이 완료되었습니다!")
+                            _uiState.value = AuthUiState.Success("카카오 계정${desc} 연동과 기록 백업을 마쳤어요")
                         },
-                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "카카오 연동 실패") }
+                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "카카오 연동을 완료하지 못했어요") }
                     )
                 },
                 onFailure = { error ->
                     if (error is ClientError && error.reason == ClientErrorCause.Cancelled) {
                         _uiState.value = AuthUiState.Idle
                     } else {
-                        _uiState.value = AuthUiState.Error(error.localizedMessage ?: "카카오 연동 실패")
+                        _uiState.value = AuthUiState.Error(error.localizedMessage ?: "카카오 연동을 완료하지 못했어요")
                     }
                 }
             )
@@ -230,13 +230,13 @@ class LoginViewModel(
                     result.fold(
                         onSuccess = { linked ->
                             val desc = linked.email?.let { " ($it)" } ?: ""
-                            _uiState.value = AuthUiState.Success("네이버 계정$desc 으로 연동 및 클라우드 백업이 완료되었습니다!")
+                            _uiState.value = AuthUiState.Success("네이버 계정${desc} 연동과 기록 백업을 마쳤어요")
                         },
-                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "네이버 연동 실패") }
+                        onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "네이버 연동을 완료하지 못했어요") }
                     )
                 },
                 onFailure = { error ->
-                    val msg = error.localizedMessage ?: "네이버 연동 실패"
+                    val msg = error.localizedMessage ?: "네이버 연동을 완료하지 못했어요"
                     if (msg.contains("cancel", ignoreCase = true) || msg.contains("취소", ignoreCase = true)) {
                         _uiState.value = AuthUiState.Idle
                     } else {
@@ -255,8 +255,8 @@ class LoginViewModel(
             )
             val result = authService.signOut()
             result.fold(
-                onSuccess = { _uiState.value = AuthUiState.Success("로그아웃되었습니다.") },
-                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "로그아웃 실패") }
+                onSuccess = { _uiState.value = AuthUiState.Success("로그아웃했어요") },
+                onFailure = { _uiState.value = AuthUiState.Error(it.localizedMessage ?: "로그아웃을 완료하지 못했어요") }
             )
         }
     }
@@ -269,7 +269,7 @@ class LoginViewModel(
             )
             val result = authService.deleteAccount(googleIdToken)
             result.fold(
-                onSuccess = { _uiState.value = AuthUiState.Success("계정 및 클라우드/로컬 데이터가 영구 삭제되었습니다.") },
+                onSuccess = { _uiState.value = AuthUiState.Success("계정과 모든 기록을 영구 삭제했어요") },
                 onFailure = { error ->
                     android.util.Log.e("ITV_AUTH", "LoginViewModel deleteAccount error", error)
                     if (error is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException ||
@@ -277,7 +277,7 @@ class LoginViewModel(
                     ) {
                         _uiState.value = AuthUiState.RequiresRecentLogin
                     } else {
-                        _uiState.value = AuthUiState.Error(error.localizedMessage ?: "계정 삭제 실패")
+                        _uiState.value = AuthUiState.Error(error.localizedMessage ?: "계정 삭제를 완료하지 못했어요")
                     }
                 }
             )

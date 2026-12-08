@@ -48,7 +48,7 @@ class ReelsProbeActivity : ComponentActivity() {
                 .setPositiveButton("삭제") { _, _ ->
                     lifecycleScope.launch {
                         if (diagnostic.clearRecords()) Toast.makeText(this@ReelsProbeActivity,
-                            "릴스 진단 기록을 삭제했습니다", Toast.LENGTH_SHORT).show()
+                            "릴스 진단 기록을 삭제했어요", Toast.LENGTH_SHORT).show()
                     }
                 }.show()
         }

@@ -1,6 +1,5 @@
 package com.example.itv.presentation.survey
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -225,6 +224,10 @@ internal fun UserExperienceSurveyDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        com.example.itv.presentation.components.ItvToastHost(
+            bottomOffset = 88.dp,
+            isDialogOverlay = true
+        )
         ItvTactileCard(
             modifier = Modifier.fillMaxWidth(0.94f),
             shape = RoundedCornerShape(26.dp),
@@ -468,15 +471,15 @@ internal fun UserExperienceSurveyDialog(
                                 isSubmitting = false
                                 res.onSuccess { outcome ->
                                     val rewardText = if (outcome.rewardJustGranted) {
-                                        " (+${outcome.expGained} EXP · +${outcome.pointsGained}P 지급!)"
+                                        " (+${outcome.expGained} EXP · +${outcome.pointsGained} P 챙겨드렸어요)"
                                     } else {
                                         ""
                                     }
-                                    Toast.makeText(
+                                    com.example.itv.presentation.components.ItvToast.success(
                                         context,
-                                        "설문에 참여해 주셔서 감사합니다!$rewardText",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
+                                        "소중한 의견 고마워요$rewardText",
+                                        isLong = true,
+                                    )
                                     onDismiss()
                                 }.onFailure { err ->
                                     validationError = err.message ?: "설문 저장 중 문제가 발생했습니다."
@@ -515,11 +518,10 @@ internal fun UserExperienceSurveyDialog(
                             scope.launch {
                                 UserSurveyStore.skipSurvey(context)
                                 isSubmitting = false
-                                Toast.makeText(
+                                com.example.itv.presentation.components.ItvToast.info(
                                     context,
-                                    "설문을 건너뛰었어요. 나중에 우편함 [공지]에서 언제든 참여할 수 있어요.",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                    "설문을 건너뛰었어요. 나중에 우편함 [공지]에서 언제든 참여할 수 있어요",
+                                )
                                 onDismiss()
                             }
                         },

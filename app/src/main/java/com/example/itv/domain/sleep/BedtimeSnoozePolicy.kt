@@ -27,6 +27,7 @@ enum class BedtimeChoiceOutcome {
     ASMR_SELECTED,
     SNOOZE_WARM_FILTER,
     SNOOZE_GRAYSCALE,
+    LATE_WAKE_TOMORROW_DEFER,
     DISMISSED,
 }
 

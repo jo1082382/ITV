@@ -203,4 +203,9 @@ class AppCustomizationPolicyTest {
         assertEquals(SeasonThemeMode.AUTUMN, merged.seasonTrialSeason)
         assertEquals(1_000_000L, merged.seasonTrialStartedAtMs)
     }
+
+    @Test
+    fun seasonalUnlockPrice_is1500Points() {
+        assertEquals(1500L, AppCustomizationPolicy.SEASON_UNLOCK_PRICE_POINTS)
+    }
 }

@@ -415,7 +415,7 @@ data class AppCustomizationSnapshot(
  */
 object AppCustomizationPolicy {
     /** 4계절 배경 개별 영구 해금 포인트 */
-    const val SEASON_UNLOCK_PRICE_POINTS: Long = 650L
+    const val SEASON_UNLOCK_PRICE_POINTS: Long = 1500L
 
     /** 첫 계절 1개 무료 체험 기간 (7일) */
     const val SEASON_TRIAL_DAYS: Int = 7

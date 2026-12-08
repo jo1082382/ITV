@@ -10,8 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,13 +24,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,7 +52,11 @@ import com.example.itv.domain.reward.DailyRestRewardPolicy
 import com.example.itv.presentation.components.ItvCardSurface
 import com.example.itv.presentation.components.ItvGreen
 import com.example.itv.presentation.components.ItvInkBorder
+import com.example.itv.presentation.components.ItvInkShadow
 import com.example.itv.presentation.components.ItvInsetSurface
+import com.example.itv.presentation.components.ItvLine
+import com.example.itv.presentation.components.ItvTactileButton
+import com.example.itv.presentation.components.ItvTactileCard
 import com.example.itv.presentation.components.LocalDarkTheme
 import kotlinx.coroutines.launch
 
@@ -90,14 +90,17 @@ fun AppGuideTutorialDialog(
             dismissOnClickOutside = true
         )
     ) {
-        Surface(
+        ItvTactileCard(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .heightIn(max = 640.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = ItvCardSurface,
-            border = BorderStroke(2.dp, ItvInkBorder),
-            shadowElevation = 10.dp
+            shape = RoundedCornerShape(26.dp),
+            containerColor = ItvCardSurface,
+            borderColor = ItvInkBorder,
+            shadowColor = ItvInkShadow,
+            borderWidth = 2.dp,
+            shadowOffsetX = 2.dp,
+            shadowOffsetY = 4.dp
         ) {
             Column(
                 modifier = Modifier
@@ -114,26 +117,29 @@ fun AppGuideTutorialDialog(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = accentGreen.copy(alpha = if (isDark) 0.20f else 0.12f),
-                        border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.40f))
+                        border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.45f))
                     ) {
                         Text(
                             text = "🐾 이용 가이드 · ${pagerState.currentPage + 1}/$GUIDE_PAGE_COUNT",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = accentGreen,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp)
                         )
                     }
 
-                    TextButton(
+                    Surface(
                         onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        shape = RoundedCornerShape(999.dp),
+                        color = ItvInsetSurface,
+                        border = BorderStroke(1.1.dp, ItvLine)
                     ) {
                         Text(
                             text = if (isReplay || pagerState.currentPage == GUIDE_PAGE_COUNT - 1) "닫기" else "건너뛰기",
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = subInk
+                            color = subInk,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.5.dp)
                         )
                     }
                 }
@@ -193,34 +199,48 @@ fun AppGuideTutorialDialog(
                     }
                 }
 
-                // 하단 이전 / 다음·시작하기 버튼
+                // 하단 이전 / 다음·시작하기 택타일 버튼
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (pagerState.currentPage > 0) {
-                        OutlinedButton(
+                        ItvTactileButton(
                             onClick = {
                                 scope.launch {
                                     pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
                                 }
                             },
-                            modifier = Modifier.weight(0.38f),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.5.dp, ItvInkBorder.copy(alpha = 0.65f)),
-                            contentPadding = PaddingValues(vertical = 12.dp)
+                            modifier = Modifier
+                                .weight(0.36f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(15.dp),
+                            containerColor = ItvInsetSurface,
+                            contentColor = textInk,
+                            borderColor = ItvInkBorder,
+                            shadowColor = ItvInkShadow,
+                            borderWidth = 1.5.dp,
+                            shadowOffsetX = 1.dp,
+                            shadowOffsetY = 2.5.dp
                         ) {
-                            Text(
-                                text = "이전",
-                                fontWeight = FontWeight.Bold,
-                                color = textInk
-                            )
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "이전",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = textInk
+                                )
+                            }
                         }
                     }
 
                     val isLast = pagerState.currentPage == GUIDE_PAGE_COUNT - 1
-                    Button(
+                    val primaryContentColor = if (isDark) Color(0xFF0A1F12) else Color.White
+                    ItvTactileButton(
                         onClick = {
                             if (isLast) {
                                 onDismiss()
@@ -230,23 +250,36 @@ fun AppGuideTutorialDialog(
                                 }
                             }
                         },
-                        modifier = Modifier.weight(if (pagerState.currentPage > 0) 0.62f else 1f),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accentGreen,
-                            contentColor = if (isDark) Color(0xFF0A1F12) else Color.White
-                        ),
-                        contentPadding = PaddingValues(vertical = 12.dp)
+                        modifier = Modifier
+                            .weight(if (pagerState.currentPage > 0) 0.64f else 1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(15.dp),
+                        containerColor = accentGreen,
+                        contentColor = primaryContentColor,
+                        borderColor = ItvInkBorder,
+                        shadowColor = ItvInkShadow,
+                        borderWidth = 1.6.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 3.dp
                     ) {
-                        Text(
-                            text = when {
-                                !isLast -> "다음"
-                                isReplay -> "확인했어요 🐾"
-                                else -> "좋아, 시작해볼게! 🐾"
-                            },
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = when {
+                                    !isLast -> "다음"
+                                    isReplay -> "확인했어요 🐾"
+                                    else -> "좋아, 시작해볼게! 🐾"
+                                },
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = primaryContentColor,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }

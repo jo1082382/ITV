@@ -84,9 +84,17 @@ class UsageReportActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             ITVTheme {
-                Scaffold { padding ->
+                com.example.itv.presentation.components.ItvToastHost(bottomOffset = 88.dp)
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    topBar = {
+                        com.example.itv.presentation.components.ItvSubScreenTopBar(
+                            title = "사용 리포트",
+                            onNavigateBack = { finish() }
+                        )
+                    }
+                ) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding)) {
-                        TextButton(onClick = { finish() }) { Text("‹ 돌아가기") }
                         UsageRecordsContent(Modifier.weight(1f))
                     }
                 }
@@ -316,7 +324,16 @@ if (selectedPastMonth != null) {
 } else {
     item {
         if (loading && report == null) {
-            OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
+            com.example.itv.presentation.components.ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                containerColor = com.example.itv.presentation.components.ItvCardSurface,
+                borderColor = com.example.itv.presentation.components.ItvInkBorder,
+                shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                borderWidth = 1.6.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp
+            ) {
                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator(Modifier.size(28.dp))
@@ -327,15 +344,29 @@ if (selectedPastMonth != null) {
     }
     item {
         error?.let { message ->
-            OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
+            com.example.itv.presentation.components.ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                containerColor = com.example.itv.presentation.components.ItvCardSurface,
+                borderColor = com.example.itv.presentation.components.ItvInkBorder,
+                shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                borderWidth = 1.6.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp
+            ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("사용량을 확인할 수 없어요", fontWeight = FontWeight.Bold)
                     Text(message)
-                    Text("동의와 사용 정보 접근 권한을 확인해 주세요. 조회 실패는 0분 사용을 뜻하지 않습니다.",
+                    Text("동의와 사용 정보 접근 권한을 확인해 주세요. 조회 실패는 0분 사용을 뜻하지 않아요.",
                         style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = {
-                        context.startActivity(Intent(context, PermissionSettingsActivity::class.java))
-                    }) { Text("동의·권한 설정 열기") }
+                    com.example.itv.presentation.components.ItvTactileActionButton(
+                        text = "동의·권한 설정 열기",
+                        onClick = {
+                            context.startActivity(Intent(context, PermissionSettingsActivity::class.java))
+                        },
+                        primary = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -356,10 +387,16 @@ if (selectedPastMonth != null) {
     report?.let { data ->
         if (summaryOpen) {
             item {
-                OutlinedCard(
-                    Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    colors = CardDefaults.outlinedCardColors(containerColor = RecordContentGreen, contentColor = ChartInk)
+                com.example.itv.presentation.components.ItvTactileCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    containerColor = RecordContentGreen,
+                    contentColor = ChartInk,
+                    borderColor = com.example.itv.presentation.components.ItvInkBorder,
+                    shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                    borderWidth = 1.6.dp,
+                    shadowOffsetX = 1.5.dp,
+                    shadowOffsetY = 3.dp
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("기간 요약", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -444,10 +481,16 @@ internal fun UsageChart(data: Report, selected: Int?, onSelect: (Int) -> Unit) {
     val selectionColor = barColor.copy(alpha = 0.10f)
     val axisMax = 60.0
     // A fixed light plot keeps the chart ink/marks legible even under a dark app theme.
-    Card(
-        Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, ChartGrid),
-        colors = CardDefaults.cardColors(containerColor = RecordContentGreen, contentColor = ChartInk)
+    com.example.itv.presentation.components.ItvTactileCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        containerColor = RecordContentGreen,
+        contentColor = ChartInk,
+        borderColor = com.example.itv.presentation.components.ItvInkBorder,
+        shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("시간대별 사용량", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -698,23 +741,28 @@ internal fun PastMonthlyReportCard(monthKey: String, summary: MonthlyArchiveSumm
     val monthTitle = "${year}년 ${month}월"
 
     if (summary == null || summary.activeDays == 0) {
-        OutlinedCard(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = CardDefaults.outlinedCardColors(containerColor = RecordContentGreen, contentColor = ChartInk)
+        com.example.itv.presentation.components.ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            containerColor = RecordContentGreen,
+            contentColor = ChartInk,
+            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+            borderWidth = 1.6.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.dp
         ) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("$monthTitle 기록이 없습니다", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("$monthTitle 기록이 없어요", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "안드로이드 운영체제(OS)의 자체 사용 통계는 약 10~14일간만 보존되어, 앱 설치 이전의 지난달 기록은 시스템에서 이미 자동 정리되어 비어 있는 것이 정상입니다.\n\n" +
-                    "앞으로는 앱이 매일의 스마트폰 사용량, 숏폼 시청, 취침/수면 추정, 평일/주말 판정 데이터를 기기 내부 저장소에 안전하게 기록하여, 이번 달부터 최대 6개월간 영구 보존됩니다.",
+                    "안드로이드 운영체제(OS)의 자체 사용 통계는 약 10~14일간만 보존돼서, 앱 설치 이전의 지난달 기록은 비어 있는 것이 자연스러워요.\n\n" +
+                    "앞으로는 매일의 스마트폰 사용량, 숏폼 시청, 취침·수면 추정, 평일·주말 패턴을 기기 안에 안전하게 기록해 이번 달부터 최대 6개월간 보관해요.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ChartInk.copy(alpha = 0.85f)
                 )
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.6f)
+                    color = com.example.itv.presentation.components.ItvInsetSurface
                 ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("💡", style = MaterialTheme.typography.titleMedium)
@@ -733,11 +781,16 @@ internal fun PastMonthlyReportCard(monthKey: String, summary: MonthlyArchiveSumm
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         // 1. 월간 총 사용량 요약 카드
-        OutlinedCard(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = CardDefaults.outlinedCardColors(containerColor = RecordContentGreen, contentColor = ChartInk)
+        com.example.itv.presentation.components.ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            containerColor = RecordContentGreen,
+            contentColor = ChartInk,
+            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+            borderWidth = 1.6.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.dp
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -752,11 +805,16 @@ internal fun PastMonthlyReportCard(monthKey: String, summary: MonthlyArchiveSumm
         }
 
         // 2. 숏폼 사용 요약 카드
-        OutlinedCard(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = CardDefaults.outlinedCardColors(containerColor = RecordContentGreen, contentColor = ChartInk)
+        com.example.itv.presentation.components.ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            containerColor = RecordContentGreen,
+            contentColor = ChartInk,
+            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+            borderWidth = 1.6.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.dp
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -771,11 +829,16 @@ internal fun PastMonthlyReportCard(monthKey: String, summary: MonthlyArchiveSumm
         }
 
         // 3. 일과 날 vs 쉬는 날 패턴 카드
-        OutlinedCard(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            colors = CardDefaults.outlinedCardColors(containerColor = RecordContentGreen, contentColor = ChartInk)
+        com.example.itv.presentation.components.ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            containerColor = RecordContentGreen,
+            contentColor = ChartInk,
+            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+            borderWidth = 1.6.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.dp
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -795,11 +858,16 @@ internal fun PastMonthlyReportCard(monthKey: String, summary: MonthlyArchiveSumm
 
         // 4. 취침 / 수면 추정 카드
         if (summary.displayBedtime != null || summary.displayWakeup != null) {
-            OutlinedCard(
-                Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = CardDefaults.outlinedCardColors(containerColor = RecordContentGreen, contentColor = ChartInk)
+            com.example.itv.presentation.components.ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                containerColor = RecordContentGreen,
+                contentColor = ChartInk,
+                borderColor = com.example.itv.presentation.components.ItvInkBorder,
+                shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                borderWidth = 1.6.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -815,11 +883,16 @@ internal fun PastMonthlyReportCard(monthKey: String, summary: MonthlyArchiveSumm
 
         // 5. 일별 기록 내역
         if (summary.dailyRecords.isNotEmpty()) {
-            OutlinedCard(
-                Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = CardDefaults.outlinedCardColors(containerColor = Color.White, contentColor = ChartInk)
+            com.example.itv.presentation.components.ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                containerColor = com.example.itv.presentation.components.ItvCardSurface,
+                contentColor = ChartInk,
+                borderColor = com.example.itv.presentation.components.ItvInkBorder,
+                shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                borderWidth = 1.6.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("일별 기록 상세 (${summary.dailyRecords.size}일)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)

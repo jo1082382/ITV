@@ -170,4 +170,58 @@ class DailyRestRewardPolicyTest {
         assertEquals(0, zeroUsage.spareRestBonusPercent)
         assertEquals(zeroUsage.baseExp, zeroUsage.totalExp)
     }
+
+    @Test
+    fun restDurationAwardsIncrementalBonusRatherThanLinearMultiplier() {
+        val quick30s = DailyRestRewardPolicy.computeMissionReward(
+            isStrong = false,
+            completedMissionsToday = 0,
+            currentLevel = 1,
+            durationOption = com.example.itv.domain.coaching.RestDurationOption.QUICK_30S
+        )
+        val standard1m = DailyRestRewardPolicy.computeMissionReward(
+            isStrong = false,
+            completedMissionsToday = 0,
+            currentLevel = 1,
+            durationOption = com.example.itv.domain.coaching.RestDurationOption.STANDARD_1M
+        )
+        val deep3m = DailyRestRewardPolicy.computeMissionReward(
+            isStrong = false,
+            completedMissionsToday = 0,
+            currentLevel = 1,
+            durationOption = com.example.itv.domain.coaching.RestDurationOption.DEEP_3M
+        )
+
+        assertEquals(0L, quick30s.durationBonusExp)
+        assertEquals(0L, quick30s.durationBonusPoints)
+
+        // 1분 휴식은 30초 기본 보상에 +5 EXP, +8 P 보너스 (단순 2배가 아님)
+        assertEquals(com.example.itv.domain.coaching.RestDurationOption.STANDARD_1M.bonusExp, standard1m.durationBonusExp)
+        assertEquals(com.example.itv.domain.coaching.RestDurationOption.STANDARD_1M.bonusPoints, standard1m.durationBonusPoints)
+        assertEquals(quick30s.expGain + 5L, standard1m.expGain)
+        assertEquals(quick30s.basePointGain + 8L, standard1m.basePointGain)
+        assertTrue("1분 보상은 30초 보상의 2배 미만이어야 함", standard1m.expGain < quick30s.expGain * 2)
+        assertTrue("1분 포인트 보상은 30초 보상의 2배 미만이어야 함", standard1m.basePointGain < quick30s.basePointGain * 2)
+
+        // 3분 휴식은 1분보다 더 큰 추가 보너스 (+12 EXP, +20 P)
+        assertEquals(com.example.itv.domain.coaching.RestDurationOption.DEEP_3M.bonusExp, deep3m.durationBonusExp)
+        assertEquals(com.example.itv.domain.coaching.RestDurationOption.DEEP_3M.bonusPoints, deep3m.durationBonusPoints)
+        assertEquals(quick30s.expGain + 12L, deep3m.expGain)
+        assertEquals(quick30s.basePointGain + 20L, deep3m.basePointGain)
+        assertTrue(deep3m.expGain > standard1m.expGain)
+        assertTrue(deep3m.basePointGain > standard1m.basePointGain)
+
+        // 일일 3회 상한 도달 시 3분 휴식도 추가 보너스 없이 0 지급
+        val cappedDeep3m = DailyRestRewardPolicy.computeMissionReward(
+            isStrong = false,
+            completedMissionsToday = 3,
+            currentLevel = 1,
+            durationOption = com.example.itv.domain.coaching.RestDurationOption.DEEP_3M
+        )
+        assertTrue(cappedDeep3m.dailyCapReached)
+        assertEquals(0L, cappedDeep3m.expGain)
+        assertEquals(0L, cappedDeep3m.basePointGain)
+        assertEquals(0L, cappedDeep3m.durationBonusExp)
+        assertEquals(0L, cappedDeep3m.durationBonusPoints)
+    }
 }

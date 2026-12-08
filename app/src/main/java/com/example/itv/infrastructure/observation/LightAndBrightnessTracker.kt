@@ -92,7 +92,11 @@ data class AmbientSnapshot(
     val hasWokenUpFromSleep: Boolean = false,
     val isLikelyShadowInLitRoom: Boolean = false,
     val recentPeakLux: Float? = null,
-    val isEffectiveDarkRoom: Boolean? = null
+    val isEffectiveDarkRoom: Boolean? = null,
+    val isIrregularBedtimePattern: Boolean = false,
+    val bedtimeSpreadMinutes: Int? = null,
+    val tonightOverrideLabel: String? = null,
+    val isBedtimeCareSkippedTonight: Boolean = false
 ) {
     /**
      * Jev 개입 판단·사전 개입·취침 케어가 공통으로 참조하는 기준 취침 시각 거리(분).
@@ -260,6 +264,11 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
     @Volatile private var recommendedEndHour: Int? = null
     @Volatile private var recommendedEndMinute: Int? = null
     @Volatile private var estimatedSource: String = "미측정"
+    @Volatile private var irregularBedtimePattern: Boolean = false
+    @Volatile private var bedtimeSpreadMinutes: Int? = null
+    @Volatile private var tonightOverrideLabel: String? = null
+    @Volatile private var bedtimeCareSkippedTonight: Boolean = false
+    @Volatile private var hasManualBedtimeOrOverride: Boolean = false
 
     private val _snapshot = MutableStateFlow(
         readCurrent(
@@ -453,70 +462,80 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                 }
                 lastEstimateLoadDate = today
 
+                val weeklyRhythm = com.example.itv.domain.records.SleepSummaryPolicy.computeWeeklySleepRhythmSummary(
+                    today = today,
+                    segments = nightReport?.segments.orEmpty(),
+                    confirmations = confirmations,
+                    zone = zone
+                )
+                val regularity = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.assessRegularity(
+                    recordedDays = weeklyRhythm.recordedDays,
+                    bedtimeSpreadMinutes = weeklyRhythm.bedtimeSpreadMinutes,
+                    debugForceIrregular = com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                        .getDebugForceIrregular(appContext)
+                )
+
                 val coachingSettings = com.example.itv.infrastructure.coaching.UserCoachingSettingsStore(appContext).loadSettings()
-
-                var h: Int? = null
-                var m: Int? = null
-                var recStartH: Int? = null
-                var recStartM: Int? = null
-                var recEndH: Int? = null
-                var recEndM: Int? = null
-                var src = "기본값 (23:30)"
-
-                val adaptiveTarget = weeklyProfile?.let {
-                    com.example.itv.domain.records.SleepSummaryPolicy.getAdaptiveBedtimeTarget(
-                        weeklyProfile = it,
-                        now = nowZdt
-                    )
-                }
-
-                if (coachingSettings.customBedtimeHour != null && coachingSettings.customBedtimeMinute != null) {
-                    h = coachingSettings.customBedtimeHour
-                    m = coachingSettings.customBedtimeMinute
-                    if (adaptiveTarget != null) {
-                        recStartH = adaptiveTarget.recommendedHour
-                        recStartM = adaptiveTarget.recommendedMinute
-                        recEndH = adaptiveTarget.recommendedEndHour
-                        recEndM = adaptiveTarget.recommendedEndMinute
-                    } else {
-                        val endMin = ((h * 60 + m + 60) % 1440 + 1440) % 1440
-                        recStartH = h
-                        recStartM = m
-                        recEndH = endMin / 60
-                        recEndM = endMin % 60
-                    }
-                    src = "직접 지정한 평소 취침 시각"
-                } else if (adaptiveTarget != null) {
-                    h = adaptiveTarget.targetHour
-                    m = adaptiveTarget.targetMinute
-                    recStartH = adaptiveTarget.recommendedHour
-                    recStartM = adaptiveTarget.recommendedMinute
-                    recEndH = adaptiveTarget.recommendedEndHour
-                    recEndM = adaptiveTarget.recommendedEndMinute
-                    src = adaptiveTarget.sourceDescription
+                val customBedtimeMinute = if (
+                    coachingSettings.customBedtimeHour != null && coachingSettings.customBedtimeMinute != null
+                ) {
+                    coachingSettings.customBedtimeHour * 60 + coachingSettings.customBedtimeMinute
                 } else {
+                    null
+                }
+                val bedtimeGoalMinute = runCatching {
                     val goal = db.dao().goal("demo-guest", "BEDTIME")
                     val goalDetail = goal?.goalId?.let { db.dao().bedtimeGoal(it) }
-                    if (goal?.enabled == true && goalDetail != null) {
-                        h = goalDetail.localMinuteOfDay / 60
-                        m = goalDetail.localMinuteOfDay % 60
-                        val endMin = ((goalDetail.localMinuteOfDay + 60) % 1440 + 1440) % 1440
-                        recStartH = h
-                        recStartM = m
-                        recEndH = endMin / 60
-                        recEndM = endMin % 60
-                        src = "설정된 취침 목표"
-                    } else {
-                        val defaultRange = com.example.itv.domain.records.SleepSummaryPolicy.computeRecommendedBedtimeRange(7, 30)
-                        h = 23
-                        m = 30
-                        recStartH = defaultRange.startHour
-                        recStartM = defaultRange.startMinute
-                        recEndH = defaultRange.endHour
-                        recEndM = defaultRange.endMinute
-                        src = "기본 기준 시각 (23:30)"
-                    }
-                }
+                    if (goal?.enabled == true && goalDetail != null) goalDetail.localMinuteOfDay else null
+                }.getOrNull()
+
+                // 기본 폴백 체인: 직접 지정 → 수집된 평소 수면 패턴 → 목표 설정 취침 시각 → 기본 23:30
+                val baseResolved = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.resolveBaseBedtimeTarget(
+                    weeklyProfile = weeklyProfile,
+                    now = nowZdt,
+                    customBedtimeMinuteOfDay = customBedtimeMinute,
+                    bedtimeGoalMinuteOfDay = bedtimeGoalMinute
+                )
+                val baseTargetForOverride = baseResolved.target
+                val expectedWakeH = baseTargetForOverride.expectedWakeHour
+                val expectedWakeM = baseTargetForOverride.expectedWakeMinute
+                val hasCustomFixedBedtime =
+                    baseResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.CUSTOM_BEDTIME ||
+                        baseResolved.baseSource == com.example.itv.domain.sleep.BedtimeBaseSource.BEDTIME_GOAL
+
+                // 오늘 밤 최종 기준: 수동 1회 변경(B/A) > 유효 기상 알람 자동 연동(C, 기본 ON) > 기본 폴백 체인
+                val storedOverride = com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore
+                    .getActiveOverride(appContext, nowZdt)
+                val autoAlarmOverride = if (storedOverride == null &&
+                    com.example.itv.infrastructure.sleep.TonightBedtimeOverrideStore.isAutoSyncAlarmEnabled(appContext)
+                ) {
+                    val alarmSnap = com.example.itv.infrastructure.sleep.SystemWakeAlarmReader.readAlarmSnapshot(
+                        context = appContext,
+                        now = nowZdt,
+                        usualExpectedWakeHour = expectedWakeH,
+                        usualExpectedWakeMinute = expectedWakeM
+                    )
+                    com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.buildAutoAlarmOverride(
+                        evaluation = alarmSnap.evaluation,
+                        now = nowZdt,
+                        baselineExpectedWakeMinute = expectedWakeH * 60 + expectedWakeM
+                    )
+                } else null
+
+                val effectiveOverride = storedOverride ?: autoAlarmOverride
+                val effectiveTarget = com.example.itv.domain.sleep.TonightBedtimeSchedulePolicy.applyOverrideToTarget(
+                    base = baseTargetForOverride,
+                    override = effectiveOverride,
+                    now = nowZdt
+                )
+
+                val h = effectiveTarget.target.targetHour
+                val m = effectiveTarget.target.targetMinute
+                val recStartH = effectiveTarget.target.recommendedHour
+                val recStartM = effectiveTarget.target.recommendedMinute
+                val recEndH = effectiveTarget.target.recommendedEndHour
+                val recEndM = effectiveTarget.target.recommendedEndMinute
+                val src = effectiveTarget.target.sourceDescription
 
                 withContext(Dispatchers.Main) {
                     estimatedStartHour = h
@@ -526,6 +545,11 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
                     recommendedEndHour = recEndH
                     recommendedEndMinute = recEndM
                     estimatedSource = src
+                    irregularBedtimePattern = regularity.isIrregularPattern
+                    bedtimeSpreadMinutes = regularity.bedtimeSpreadMinutes
+                    tonightOverrideLabel = effectiveTarget.badgeText
+                    bedtimeCareSkippedTonight = effectiveTarget.isBedtimeCareSkipped
+                    hasManualBedtimeOrOverride = hasCustomFixedBedtime || effectiveTarget.isOverridden
                     update(force = true, isSampling = _snapshot.value.isSampling, triggerReason = "취침 추정 정보 갱신")
                 }
             } catch (_: Exception) {}
@@ -1119,7 +1143,9 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
         val hasActiveBedtime = hasRecommendedBedtime || hasBedtime
         val effectiveBedtimeDiffMinutes = recDiffMinutes ?: diffMinutes
 
+        val isSkippedTonight = bedtimeCareSkippedTonight
         val bedtimePhase = when {
+            isSkippedTonight -> BedtimePhase.ACTIVE_HOURS
             !hasActiveBedtime -> BedtimePhase.UNKNOWN
             hasWokenUp -> BedtimePhase.ACTIVE_HOURS
             effectiveBedtimeDiffMinutes in -60..-1 -> BedtimePhase.APPROACHING // 기준 취침 1시간 이내(60분)만 임박으로 인정 (2시간 전 등 먼 시간대는 일상 활동)
@@ -1384,63 +1410,72 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
         // 취침 케어는 '평소 취침 시각 전후에 불을 끈 어두운 방에서 잠에 들지 못하고 사용하는 수면 지연(베드타임 프로크래스티네이션)'을 방지하기 위함입니다.
         // 불을 켜고 생활 중인 경우(lux > 20f)에는 취침 개입 대상이 아니므로 조도 가중치를 엄격하게 반영하고,
         // 어두운 방(isDarkAmbient) 상태에서만 취침 확신도 후보(isBedtimeCandidate)로 인정합니다.
+        // D안: 불규칙 수면 패턴(취침 편차 > 60분)이고 수동 지정/1회 변경이 없을 때는 시각 가중치를 낮추고 어두운 방·누운 자세 중심 가중치로 자동 전환합니다.
+        val isIrregularEnvFocus = irregularBedtimePattern && !hasManualBedtimeOrOverride
         var score = 0
         val breakdownList = mutableListOf<String>()
 
-        // 1) 시간대 (최대 40점): 취침 1시간 이내 또는 심야 취침 경과 시간대
-        when (bedtimePhase) {
-            BedtimePhase.PAST_BEDTIME -> {
-                score += 40
-                breakdownList.add("심야취침(+40)")
-            }
-            BedtimePhase.APPROACHING -> {
-                score += 30
-                breakdownList.add("취침1시간내(+30)")
-            }
-            else -> {}
-        }
-
-        // 2) 암실/조도 (최대 30점): 그림자가 아닌 실질 암실(취침·누움 ≤ 8 lx) 환경에서만 가점
-        if (lux != null && isDarkAmbient && !isLikelyShadow) {
-            when {
-                lux <= 3f -> {
-                    score += 30
-                    breakdownList.add("완전암실(+30)")
+        if (isSkippedTonight) {
+            breakdownList.add("오늘 취침 케어 쉬기 적용 중")
+        } else {
+            // 1) 시간대 (규칙적: 최대 40점 / 불규칙 환경 중심: 최대 25점)
+            when (bedtimePhase) {
+                BedtimePhase.PAST_BEDTIME -> {
+                    val pts = if (isIrregularEnvFocus) 25 else 40
+                    score += pts
+                    breakdownList.add(if (isIrregularEnvFocus) "심야·불규칙완화(+$pts)" else "심야취침(+$pts)")
                 }
-                lux <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.SHADOW_SAFE_DARK_LUX_BEDTIME -> {
-                    score += 25
-                    breakdownList.add("어두운방(+25)")
+                BedtimePhase.APPROACHING -> {
+                    val pts = if (isIrregularEnvFocus) 15 else 30
+                    score += pts
+                    breakdownList.add(if (isIrregularEnvFocus) "임박·불규칙완화(+$pts)" else "취침1시간내(+$pts)")
+                }
+                else -> {}
+            }
+
+            // 2) 암실/조도 (최대 30점): 그림자가 아닌 실질 암실(취침·누움 ≤ 8 lx) 환경에서만 가점
+            if (lux != null && isDarkAmbient && !isLikelyShadow) {
+                when {
+                    lux <= 3f -> {
+                        score += 30
+                        breakdownList.add("완전암실(+30)")
+                    }
+                    lux <= com.example.itv.domain.coaching.ContextualPreInterventionPolicy.SHADOW_SAFE_DARK_LUX_BEDTIME -> {
+                        score += 25
+                        breakdownList.add("어두운방(+25)")
+                    }
                 }
             }
-        }
 
-        // 3) 자세 (누움 최대 15점)
-        if (posture == com.example.itv.domain.coaching.UserPosture.LYING_DOWN) {
-            score += 15
-            breakdownList.add("누운자세(+15)")
-        }
+            // 3) 자세 (누움: 기본 15점, 불규칙 패턴 환경 중심 모드에서는 20점)
+            if (posture == com.example.itv.domain.coaching.UserPosture.LYING_DOWN) {
+                val posturePts = if (isIrregularEnvFocus) 20 else 15
+                score += posturePts
+                breakdownList.add("누운자세(+$posturePts)")
+            }
 
-        // 4) 정지 상태 (가만히 있음 최대 5점)
-        if (isCurrentlyStationary) {
-            score += 5
-            breakdownList.add("정지상태(+5)")
-        }
+            // 4) 정지 상태 (가만히 있음 최대 5점)
+            if (isCurrentlyStationary) {
+                score += 5
+                breakdownList.add("정지상태(+5)")
+            }
 
-        // 5) [보조 소프트 맥락] 충전 중 (+5점)
-        if (isCharging == true) {
-            score += 5
-            breakdownList.add("충전중(+5)")
-        }
+            // 5) [보조 소프트 맥락] 충전 중 (+5점)
+            if (isCharging == true) {
+                score += 5
+                breakdownList.add("충전중(+5)")
+            }
 
-        // 6) [보조 소프트 맥락] Wi-Fi 연결 (+5점)
-        if (isWifi == true) {
-            score += 5
-            breakdownList.add("Wi-Fi(+5)")
+            // 6) [보조 소프트 맥락] Wi-Fi 연결 (+5점)
+            if (isWifi == true) {
+                score += 5
+                breakdownList.add("Wi-Fi(+5)")
+            }
         }
 
         val bedtimeScore = score.coerceIn(0, 100)
-        // 불을 켜고 생활 중이거나 그림자 의심 상태, 또는 취침 1시간 이전(ACTIVE_HOURS)인 경우에는 절대 취침 후보로 인정하지 않음
-        val isBedtimeCandidate = isDarkAmbient && !isLikelyShadow && isBedtimeTimeWindow && bedtimeScore >= 60
+        // 불을 켜고 생활 중이거나 그림자 의심 상태, 오늘 밤 쉬기 적용, 또는 취침 1시간 이전(ACTIVE_HOURS)인 경우에는 절대 취침 후보로 인정하지 않음
+        val isBedtimeCandidate = !isSkippedTonight && isDarkAmbient && !isLikelyShadow && isBedtimeTimeWindow && bedtimeScore >= 60
         val bedtimeScoreBreakdown = if (breakdownList.isEmpty()) "점수 없음 (0점)" else breakdownList.joinToString(" · ")
 
         return AmbientSnapshot(
@@ -1461,9 +1496,9 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             recommendedBedtimeStartMinute = recStartM,
             recommendedBedtimeEndHour = recEndH,
             recommendedBedtimeEndMinute = recEndM,
-            recommendedBedtimeDistanceMinutes = recDiffMinutes,
-            bedtimeDistanceMinutes = diffMinutes,
-            bedtimePhase = bedtimePhase,
+            recommendedBedtimeDistanceMinutes = if (isSkippedTonight) null else recDiffMinutes,
+            bedtimeDistanceMinutes = if (isSkippedTonight) null else diffMinutes,
+            bedtimePhase = if (isSkippedTonight) BedtimePhase.ACTIVE_HOURS else bedtimePhase,
             userEnvironmentState = state,
             estimatedBedtimeSource = (estimatedSource as String?).orEmpty().ifEmpty { "미측정" },
             posture = posture,
@@ -1480,7 +1515,11 @@ class LightAndBrightnessTracker(context: Context) : SensorEventListener {
             hasWokenUpFromSleep = hasWokenUp,
             isLikelyShadowInLitRoom = isLikelyShadow,
             recentPeakLux = shadowAssessment.recentPeakLux,
-            isEffectiveDarkRoom = isDarkAmbient
+            isEffectiveDarkRoom = isDarkAmbient,
+            isIrregularBedtimePattern = isIrregularEnvFocus,
+            bedtimeSpreadMinutes = bedtimeSpreadMinutes,
+            tonightOverrideLabel = tonightOverrideLabel,
+            isBedtimeCareSkippedTonight = isSkippedTonight
         )
     }
 

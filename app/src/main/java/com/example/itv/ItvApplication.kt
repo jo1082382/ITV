@@ -47,12 +47,37 @@ class ItvApplication : Application() {
      * screen readers like TalkBack 100% intact because Compose immediately re-queries
      * `AccessibilityManager.getEnabledAccessibilityServiceList(FEEDBACK_ALL_MASK)`.
      */
-    private fun refreshComposeAccessibilityCache(activity: Activity) {
-        if (activity.isFinishing || activity.isDestroyed) return
-        val decorView = activity.window?.decorView ?: return
+    private var pendingAccessibilityRefreshRunnable: Runnable? = null
+
+    private fun cancelPendingAccessibilityRefresh() {
+        pendingAccessibilityRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingAccessibilityRefreshRunnable = null
+    }
+
+    private fun isOwnAccessibilityServiceActiveInSystem(am: AccessibilityManager?): Boolean {
+        if (am == null || !am.isEnabled) return false
+        val enabled = runCatching {
+            am.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        }.getOrNull().orEmpty()
+        val ownPkg = packageName
+        return enabled.any { info ->
+            // On Android 12+ (e.g. Samsung OneUI), FEEDBACK_ALL_MASK may still return services
+            // whose dynamic feedbackType was cleared to 0; check feedbackType != 0 explicitly so
+            // we never treat an already-dormant service as active or re-trigger refresh loops.
+            info.resolveInfo?.serviceInfo?.packageName == ownPkg &&
+                info.feedbackType != 0
+        }
+    }
+
+    private fun refreshComposeAccessibilityCache(activity: Activity): Boolean {
+        if (activity.isFinishing || activity.isDestroyed) return false
+        val decorView = activity.window?.decorView ?: return false
         val am = activity.getSystemService(ACCESSIBILITY_SERVICE) as? AccessibilityManager
-        val isEnabled = am?.isEnabled == true
-        refreshAccessibilityDelegatesInTree(decorView, isEnabled)
+        val ownStillActive = isOwnAccessibilityServiceActiveInSystem(am)
+        if (!ownStillActive) {
+            refreshAccessibilityDelegatesInTree(decorView, am?.isEnabled == true)
+        }
+        return ownStillActive
     }
 
     private fun refreshAccessibilityDelegatesInTree(view: View, isAccessibilityEnabled: Boolean) {
@@ -69,20 +94,47 @@ class ItvApplication : Application() {
 
     private fun scheduleComposeAccessibilityCacheRefresh(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed) return
-        refreshComposeAccessibilityCache(activity)
-        val decorView = activity.window?.decorView ?: return
-        decorView.post {
-            if (WritingGuard.inAppForeground) {
-                refreshComposeAccessibilityCache(activity)
+        cancelPendingAccessibilityRefresh()
+        // If WritingGuardService is already dormant (feedbackType == 0), one refresh suffices.
+        if (!refreshComposeAccessibilityCache(activity)) return
+
+        val weakActivity = java.lang.ref.WeakReference(activity)
+        val retryDelaysMs = longArrayOf(150L, 450L)
+        var attempt = 0
+        val retryRunnable = object : Runnable {
+            override fun run() {
+                if (pendingAccessibilityRefreshRunnable !== this) return
+                val target = weakActivity.get()
+                if (target == null || !WritingGuard.inAppForeground || target.isFinishing || target.isDestroyed) {
+                    pendingAccessibilityRefreshRunnable = null
+                    return
+                }
+                val stillActive = refreshComposeAccessibilityCache(target)
+                if (!stillActive) {
+                    pendingAccessibilityRefreshRunnable = null
+                    return
+                }
+                attempt++
+                if (attempt < retryDelaysMs.size) {
+                    mainHandler.postDelayed(this, retryDelaysMs[attempt])
+                } else {
+                    pendingAccessibilityRefreshRunnable = null
+                }
             }
         }
+        pendingAccessibilityRefreshRunnable = retryRunnable
+        mainHandler.postDelayed(retryRunnable, retryDelaysMs[0])
     }
 
     private fun refreshAllForegroundComposeAccessibilityCaches() {
         val snapshot = foregroundActivities.toList()
+        val top = snapshot.lastOrNull { !it.isFinishing && !it.isDestroyed } ?: return
         for (activity in snapshot) {
-            scheduleComposeAccessibilityCacheRefresh(activity)
+            if (activity !== top) {
+                refreshComposeAccessibilityCache(activity)
+            }
         }
+        scheduleComposeAccessibilityCacheRefresh(top)
     }
 
     private fun enterOwnAppForegroundIfFullScreen(activity: Activity) {
@@ -101,16 +153,18 @@ class ItvApplication : Application() {
         if (!wasForeground) {
             WritingGuardService.onAppForegroundChanged(true)
             com.example.itv.presentation.coaching.CoachingMonitorService.notifyAccessibilityContextChanged()
+            scheduleComposeAccessibilityCacheRefresh(activity)
         }
-        scheduleComposeAccessibilityCacheRefresh(activity)
     }
 
     private fun exitOwnAppForeground() {
+        cancelPendingAccessibilityRefresh()
         if (!WritingGuard.inAppForeground) return
         WritingGuard.inAppForeground = false
         WritingGuardService.onAppForegroundChanged(false)
         com.example.itv.presentation.coaching.CoachingMonitorService.notifyOwnAppExited()
         com.example.itv.presentation.coaching.LongformDiagnosticHud.notifyOwnAppExited()
+        com.example.itv.presentation.coaching.MiniMungOverlay.notifyOwnAppExited()
     }
 
     private val backgroundExitCheck = Runnable {

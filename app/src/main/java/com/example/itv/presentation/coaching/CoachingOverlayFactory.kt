@@ -115,7 +115,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         var reasons: List<String> = emptyList(),
         val characterIntensity: CharacterIntensity = CharacterIntensity.NORMAL,
         val tone: CoachingTone = CoachingTone.SOFT,
-        val bubbleOverride: OfferBubbleContent? = null
+        val bubbleOverride: OfferBubbleContent? = null,
+        val showLateWakeOption: Boolean = false
     ) {
         val windows = mutableListOf<View>()
         var animStage: FrameLayout? = null
@@ -130,6 +131,8 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         var committed = false
         var onRewardDismiss: (() -> Unit)? = null
         var completionRecommendation: com.example.itv.domain.coaching.RestRecommendation? = null
+        var completionDurationOption: com.example.itv.domain.coaching.RestDurationOption =
+            com.example.itv.domain.coaching.RestDurationOption.QUICK_30S
         var preGrantedReward: com.example.itv.domain.reward.RewardGrantResult? = null
         var recommendation: com.example.itv.domain.coaching.RestRecommendation? = null
         var rewardClaimed = false
@@ -398,13 +401,14 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         intensityOverride: CharacterIntensity? = null,
         toneOverride: CoachingTone? = null,
         recommendation: com.example.itv.domain.coaching.RestRecommendation? = null,
-        bubbleOverride: OfferBubbleContent? = null
+        bubbleOverride: OfferBubbleContent? = null,
+        showLateWakeOption: Boolean = false
     ): Pair<LinearLayout, WindowManager.LayoutParams> {
         val root = LinearLayout(context)
         val userSettings = UserCoachingSettingsStore.getInstance(context).loadSettings()
         val intensity = intensityOverride ?: CharacterIntensity.NORMAL
         val tone = toneOverride ?: userSettings.tone
-        val s = Session(root, welcome, choice, reasons, intensity, tone, bubbleOverride)
+        val s = Session(root, welcome, choice, reasons, intensity, tone, bubbleOverride, showLateWakeOption)
         s.recommendation = recommendation
         sessions[root] = s
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -439,8 +443,31 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         intensityOverride: CharacterIntensity? = null,
         toneOverride: CoachingTone? = null,
         recommendation: com.example.itv.domain.coaching.RestRecommendation? = null,
-        bubbleOverride: OfferBubbleContent? = null
-    ) = root(false, onChoice, reasons, intensityOverride, toneOverride, recommendation, bubbleOverride)
+        bubbleOverride: OfferBubbleContent? = null,
+        showLateWakeOption: Boolean = false
+    ) = root(false, onChoice, reasons, intensityOverride, toneOverride, recommendation, bubbleOverride, showLateWakeOption)
+
+    private fun createLateWakeChip(onTap: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = "🌙 내일 늦게 일어나요"
+            textSize = 12.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#FFF8E8"))
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(9))
+            background = ItvOverlayTactileStyle.tactileButtonBackground(
+                context = context,
+                fillColor = ItvOverlayTactileStyle.NIGHT_INSET_BG,
+                strokeColor = Color.parseColor("#B0E6B87A"),
+                shadowColor = ItvOverlayTactileStyle.NIGHT_SHADOW,
+                cornerRadiusDp = 999f,
+            )
+            elevation = dp(6).toFloat()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onTap() }
+        }
+    }
 
     fun completion(onDismiss: () -> Unit): Pair<LinearLayout, WindowManager.LayoutParams> =
         completion(null, onDismiss)
@@ -448,9 +475,21 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
     fun completion(
         recommendation: com.example.itv.domain.coaching.RestRecommendation?,
         onDismiss: () -> Unit
+    ): Pair<LinearLayout, WindowManager.LayoutParams> =
+        completion(
+            recommendation = recommendation,
+            durationOption = com.example.itv.domain.coaching.RestDurationOption.QUICK_30S,
+            onDismiss = onDismiss
+        )
+
+    fun completion(
+        recommendation: com.example.itv.domain.coaching.RestRecommendation?,
+        durationOption: com.example.itv.domain.coaching.RestDurationOption,
+        onDismiss: () -> Unit
     ): Pair<LinearLayout, WindowManager.LayoutParams> {
         val result = root(true, null)
         sessions[result.first]?.onRewardDismiss = onDismiss
+        sessions[result.first]?.completionDurationOption = durationOption
         if (recommendation != null) {
             sessions[result.first]?.completionRecommendation = recommendation
         }
@@ -585,6 +624,25 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         }
         add(s.speech, s.speechParams!!)
 
+        val lateWakeChip: TextView? = if (s.showLateWakeOption && !s.retry) {
+            createLateWakeChip {
+                if (s.ready && !s.committed && !s.stopped) {
+                    s.committed = true
+                    s.autoDismissRunnable?.let { handler.removeCallbacks(it) }
+                    s.choice?.invoke(LATE_WAKE_TOMORROW_CHOICE, "")
+                }
+            }.also { chip ->
+                chip.visibility = View.GONE
+                val chipX = if (isLandscape) speechX else dp(14)
+                val chipY = if (isLandscape) {
+                    (speechY - dp(44)).coerceAtLeast(dp(10))
+                } else {
+                    (s.homeY + (dogSize - dp(38)) / 2).coerceIn(dp(24), height - dp(56))
+                }
+                add(chip, params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, chipX, chipY, true))
+            }
+        } else null
+
         // 구석에서 천천히 걸어와서 가만히 서는 애니메이션 (GPU translationX 전용 · updateViewLayout 0회)
         val travelDx = (startX - s.homeX).toFloat()
         s.animator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -626,6 +684,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                         add(s.dog, s.dogParams)
                     }
                     s.speech.visibility = View.VISIBLE
+                    lateWakeChip?.visibility = View.VISIBLE
                     s.onReady?.invoke()
                     s.onReady = null
                 }
@@ -637,6 +696,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         s.dog.setOnClickListener {
             if (s.ready && !s.committed && !s.stopped) {
                 s.committed = true
+                lateWakeChip?.visibility = View.GONE
                 val prepSec = com.example.itv.domain.coaching.TestCoachingPolicy.MISSION_START_MS / 1000L
                 val restSec = com.example.itv.domain.coaching.TestCoachingPolicy.REST_MS / 1000L
                 s.choice?.invoke("쉬기", "휴식 미션: ${prepSec}초 안에 화면을 끄고 ${restSec}초 이상 쉬어주세요.")
@@ -648,6 +708,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             if (!s.committed && !s.stopped) {
                 s.committed = true
                 s.speech.visibility = View.GONE
+                lateWakeChip?.visibility = View.GONE
                 val exitStage = FrameLayout(context).apply {
                     clipChildren = true
                     clipToPadding = false
@@ -753,60 +814,59 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
 
             val remSec = s.remainingRestSeconds?.takeIf { it > 0L } ?: 20L
             val prepSec = s.prepareSeconds
-            val targetTimeCal = java.util.Calendar.getInstance().apply {
-                add(java.util.Calendar.SECOND, (prepSec + remSec).toInt())
-                if (get(java.util.Calendar.SECOND) > 0) {
-                    add(java.util.Calendar.MINUTE, 1)
-                    set(java.util.Calendar.SECOND, 0)
-                }
-            }
-            val targetHour = targetTimeCal.get(java.util.Calendar.HOUR_OF_DAY)
-            val targetMinute = targetTimeCal.get(java.util.Calendar.MINUTE)
-            val targetTimeStr = String.format(java.util.Locale.KOREA, "%02d시 %02d분", targetHour, targetMinute)
-            val remMin = (remSec + 59L) / 60L
-            val remStr = if (remSec >= 60L) "${remMin}분" else "${remSec}초"
+            val remDisplay = com.example.itv.domain.coaching.RestTimeDisplayPolicy.buildTargetDisplay(
+                restSeconds = remSec,
+                prepareSeconds = prepSec
+            )
 
             val topHudCard = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                background = GradientDrawable().apply {
-                    setColor(Color.argb(245, 255, 255, 255))
-                    setStroke(dp(2), Color.rgb(46, 125, 50))
-                    cornerRadius = dp(16).toFloat()
-                }
-                elevation = dp(14).toFloat()
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(16), dp(14), dp(18), dp(16))
+                background = ItvOverlayTactileStyle.tactilePaperCard(context, cornerRadiusDp = 18f)
+                elevation = dp(10).toFloat()
             }
 
             val targetHeader = TextView(context).apply {
-                text = KoreanTextWrapUtils.preventAwkwardWrap("⏰ 남은 휴식: $remStr ($targetTimeStr)")
-                textSize = 13.5f
+                text = KoreanTextWrapUtils.preventAwkwardWrap(
+                    com.example.itv.domain.coaching.RestTimeDisplayPolicy.formatRemainingRestBadge(remDisplay)
+                )
+                textSize = 12.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(Color.rgb(27, 94, 32))
-                gravity = Gravity.CENTER_HORIZONTAL
+                setTextColor(ItvOverlayTactileStyle.ITV_GREEN_DARK)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                background = ItvOverlayTactileStyle.tactilePillBadge(context)
             }
-            topHudCard.addView(targetHeader)
+            topHudCard.addView(
+                targetHeader,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
 
             val rec = s.recommendation
             if (rec != null) {
                 val missionTitle = TextView(context).apply {
-                    text = KoreanTextWrapUtils.preventAwkwardWrap("📋 ${rec.title}")
-                    textSize = 12.5f
+                    text = KoreanTextWrapUtils.preventAwkwardWrap(rec.title)
+                    textSize = 13.5f
                     setTypeface(null, android.graphics.Typeface.BOLD)
-                    setTextColor(Color.rgb(30, 41, 59))
+                    setTextColor(ItvOverlayTactileStyle.TEXT_PRIMARY)
                     gravity = Gravity.CENTER_HORIZONTAL
-                    setPadding(0, dp(4), 0, dp(2))
+                    setPadding(0, dp(7), 0, dp(2))
                 }
                 topHudCard.addView(missionTitle)
             }
 
             val noteView = TextView(context).apply {
-                text = KoreanTextWrapUtils.preventAwkwardWrap("📱 스마트폰을 바닥에 엎어두면 화면이 꺼지고 휴식이 이어져요.\n휴식을 완료하면 개입이 자동으로 사라집니다.")
-                textSize = 12.5f
+                text = KoreanTextWrapUtils.preventAwkwardWrap("스마트폰을 바닥에 엎어두면 화면이 꺼지고 휴식이 이어져요.\n휴식을 마치면 안내가 자동으로 사라져요.")
+                textSize = 12.2f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(Color.rgb(194, 65, 12))
+                setTextColor(ItvOverlayTactileStyle.ALERT_WARM)
                 gravity = Gravity.CENTER_HORIZONTAL
                 setLineSpacing(dp(2).toFloat(), 1.2f)
-                setPadding(0, dp(6), 0, dp(4))
+                setPadding(0, dp(6), 0, dp(2))
             }
             topHudCard.addView(noteView)
 
@@ -856,7 +916,11 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                         // 터치 시 화면을 끄지 않고 안내 토스트 표시 (엎어두어야 화면이 꺼짐)
                         val guideAction = View.OnClickListener {
                             if (!s.stopped) {
-                                android.widget.Toast.makeText(context, "📱 스마트폰을 바닥에 엎어두면 화면이 꺼지고 휴식이 이어져요", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(
+                                    context,
+                                    com.example.itv.presentation.components.ItvFeedbackCopy.FACEDOWN_GUIDE_TOUCH,
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                         s.dog.setOnClickListener(guideAction)
@@ -909,6 +973,36 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 }
             )
 
+            val strongLateWakeChip: TextView? = if (s.showLateWakeOption) {
+                createLateWakeChip {
+                    if (s.ready && !s.committed && !s.stopped) {
+                        s.committed = true
+                        s.choice?.invoke(LATE_WAKE_TOMORROW_CHOICE, "")
+                    }
+                }.also { chip ->
+                    chip.visibility = View.INVISIBLE
+                    val chipLp = if (isLandscape) {
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM or Gravity.LEFT
+                        ).apply {
+                            leftMargin = dp(20)
+                            bottomMargin = dp(20)
+                        }
+                    } else {
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                        ).apply {
+                            bottomMargin = dp(28)
+                        }
+                    }
+                    stage.addView(chip, chipLp)
+                }
+            } else null
+
             val hopAmp = dp(10).toFloat()
 
             s.animator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -953,6 +1047,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                         }
                         startTailWagging(s)
                         s.speech.visibility = View.VISIBLE
+                        strongLateWakeChip?.visibility = View.VISIBLE
                         s.dog.setOnClickListener {
                             if (!s.committed && !s.stopped) {
                                 val prepSec = com.example.itv.domain.coaching.TestCoachingPolicy.MISSION_START_MS / 1000L
@@ -1084,6 +1179,32 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         s.fence = pen
         s.fenceParams = penParams
         add(pen, penParams)
+
+        val normalLateWakeChip: TextView? = if (s.showLateWakeOption && !s.retry) {
+            createLateWakeChip {
+                if (s.ready && !s.committed && !s.stopped) {
+                    s.committed = true
+                    s.choice?.invoke(LATE_WAKE_TOMORROW_CHOICE, "")
+                }
+            }.also { chip ->
+                chip.visibility = View.INVISIBLE
+                val approxChipW = dp(164)
+                val chipX: Int
+                val chipY: Int
+                if (isLandscape) {
+                    chipX = dp(18)
+                    chipY = (height - dp(50)).coerceAtLeast(dp(12))
+                } else if (s.cage.bottom + dp(56) <= height) {
+                    chipX = ((width - approxChipW) / 2).coerceAtLeast(dp(12))
+                    chipY = (height - dp(62)).coerceAtLeast(s.cage.bottom + dp(10))
+                } else {
+                    // 세로 공간이 좁은 기기에서는 철창 반대쪽 여백에 배치해 겹침 방지
+                    chipX = if (right) (width - approxChipW - dp(14)).coerceAtLeast(dp(12)) else dp(14)
+                    chipY = (s.cage.centerY() - dp(20)).coerceIn(dp(24), height - dp(56))
+                }
+                add(chip, params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, chipX, chipY, true))
+            }
+        } else null
 
         s.dog = EquippedDogView(context).apply {
             setImageResource(R.drawable.itv_motion_front)
@@ -1230,6 +1351,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                             s.speech.setOfferContent(normalBubble)
                         }
                         s.speech.visibility = View.VISIBLE
+                        normalLateWakeChip?.visibility = View.VISIBLE
                         snapSpeechToDog(s, width, height, preferBelow = false)
                         // 멈춰서 꼬리 흔드는 모션 시작! (드래그 전까지 말풍선 추적 루프는 실행하지 않음)
                         startTailWagging(s)
@@ -1374,10 +1496,14 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 s.dog.tag = R.drawable.itv_motion_front
                 val isStrong = s.completionRecommendation?.isFacedownRequired == true
                 val result = s.preGrantedReward
-                    ?: com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(context, isStrong)
+                    ?: com.example.itv.infrastructure.reward.UserRewardStore.grantMissionReward(
+                        context = context,
+                        isStrong = isStrong,
+                        durationOption = s.completionDurationOption
+                    )
                 s.speech.text = when {
                     result.dailyCapReached -> {
-                        "푹 쉬어줘서 고마워요! 오늘 휴식 보너스(${result.dailyRewardCap}회)는 모두 챙겼어요 🐾"
+                        "푹 쉬어줘서 고마워요! 오늘 휴식 보너스(${result.dailyRewardCap}회)를 모두 챙겼어요."
                     }
                     result.didLevelUp -> {
                         CoachingSpeechCatalog.pickSpeech(
@@ -1416,6 +1542,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
 
     companion object {
         const val AUTO_DISMISS_CHOICE = "__AUTO_DISMISS__"
+        const val LATE_WAKE_TOMORROW_CHOICE = "내일늦게기상"
 
         fun formatReasonLines(
             reasons: List<String>,
@@ -1447,66 +1574,6 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             tone: CoachingTone = CoachingTone.SOFT,
             random: kotlin.random.Random = kotlin.random.Random.Default
         ): String = buildOfferBubble(intensity, reasons, tone, random).toPlainText()
-    }
-
-    fun feedback(onSubmit: (Int?) -> Unit): Pair<LinearLayout, WindowManager.LayoutParams> {
-        val (screenWidth, screenHeight) = resolveViewportSize()
-        val isLandscape = screenWidth > screenHeight
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            val vPad = if (isLandscape) dp(12) else dp(16)
-            setPadding(dp(20), vPad, dp(20), vPad)
-            background = rounded(Color.rgb(244, 255, 244), Color.rgb(144, 182, 151))
-        }
-        root.addView(TextView(context).apply {
-            text = KoreanTextWrapUtils.preventAwkwardWrap("이번 개입은 적절했나요?")
-            textSize = if (isLandscape) 16f else 18f
-            setTextColor(Color.rgb(36, 61, 48))
-        })
-        root.addView(TextView(context).apply {
-            text = KoreanTextWrapUtils.preventAwkwardWrap("0점 매우 부적절 · 5점 보통 · 10점 매우 적절")
-            textSize = 12f
-        })
-        val selected = TextView(context).apply {
-            text = KoreanTextWrapUtils.preventAwkwardWrap("점수를 선택해 주세요.")
-        }
-        var score: Int? = null
-        val submit = Button(context).apply { text = "평가 제출"; isEnabled = false; setOnClickListener { score?.let(onSubmit) } }
-        val skip = Button(context).apply { text = "건너뛰기"; setOnClickListener { onSubmit(null) } }
-        val slider = SeekBar(context).apply { max = 10; progress = 5; contentDescription = "개입 적절성 점수 0부터 10" }
-        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                if (fromUser) { score = value; selected.text = "선택: ${value}점"; submit.isEnabled = true }
-            }
-            override fun onStartTrackingTouch(bar: SeekBar?) {}
-            override fun onStopTrackingTouch(bar: SeekBar?) {}
-        })
-        root.addView(slider, LinearLayout.LayoutParams(-1, if (isLandscape) dp(36) else dp(48)))
-        root.addView(selected)
-        if (isLandscape) {
-            val btnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            btnRow.addView(submit, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            })
-            btnRow.addView(skip, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
-            root.addView(btnRow)
-        } else {
-            root.addView(submit)
-            root.addView(skip)
-        }
-        val params = WindowManager.LayoutParams(
-            minOf(if (isLandscape) dp(420) else dp(360), screenWidth - dp(28)),
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = if (isLandscape) dp(12) else dp(72)
-        }
-        return root to params
-    }
-
-    private fun rounded(fill: Int, stroke: Int, radius: Int = 18) = GradientDrawable().apply {
-        setColor(fill); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), stroke)
     }
 
     /**
@@ -1700,7 +1767,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                                 title,
                                 when (title) {
                                     "쉬기" -> "휴식 미션: ${prepSec}초 안에 화면을 끄고 연속 ${restSec}초 쉬어 주세요."
-                                    "나중에" -> "알겠어. 다음에 다시 찾아올게!"
+                                    "나중에" -> "알겠어요. 다음에 다시 찾아올게요."
                                     else -> "닫았어요."
                                 }
                             )
@@ -1743,6 +1810,10 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         recommendation: com.example.itv.domain.coaching.RestRecommendation? = null,
         dismissSubline: String? = null,
         dismissIsAlert: Boolean = false,
+        durationOptions: Map<com.example.itv.domain.coaching.RestDurationOption, com.example.itv.domain.coaching.RestRecommendation> = emptyMap(),
+        initialDurationOption: com.example.itv.domain.coaching.RestDurationOption = com.example.itv.domain.coaching.RestDurationOption.QUICK_30S,
+        useTestModeDurations: Boolean = false,
+        onDurationOptionChanged: ((com.example.itv.domain.coaching.RestDurationOption, com.example.itv.domain.coaching.RestRecommendation) -> Unit)? = null,
         finished: () -> Unit
     ) {
         val s = sessions[root]
@@ -1836,142 +1907,239 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                     start()
                 }
 
-                val rec = recommendation ?: s.recommendation ?: com.example.itv.domain.coaching.RestMissionCatalog.pick(com.example.itv.domain.coaching.UserPosture.UNKNOWN, false)
-                val cardWidth = minOf(if (isLandscape) dp(400) else dp(320), screenWidth - dp(32))
+                val showDurationPicker = durationOptions.isNotEmpty()
+                var activeDurationOption = initialDurationOption
+                var activeRec = if (showDurationPicker) {
+                    durationOptions[activeDurationOption]
+                        ?: recommendation
+                        ?: s.recommendation
+                        ?: com.example.itv.domain.coaching.RestMissionCatalog.pick(com.example.itv.domain.coaching.UserPosture.UNKNOWN, false)
+                } else {
+                    recommendation
+                        ?: s.recommendation
+                        ?: com.example.itv.domain.coaching.RestMissionCatalog.pick(com.example.itv.domain.coaching.UserPosture.UNKNOWN, false)
+                }
+                var activeRestSeconds = if (showDurationPicker) {
+                    activeDurationOption.durationSeconds(useTestModeDurations)
+                } else {
+                    restSeconds
+                }
+
+                val cardWidth = minOf(if (isLandscape) dp(408) else dp(332), screenWidth - dp(28))
 
                 val missionCard = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
                     val vPad = if (isLandscape) dp(14) else dp(18)
-                    setPadding(dp(20), vPad, dp(20), vPad)
-                    background = GradientDrawable().apply {
-                        setColor(Color.WHITE)
-                        setStroke(dp(2), Color.rgb(76, 175, 80))
-                        cornerRadius = dp(20).toFloat()
+                    setPadding(dp(18), vPad, dp(18), vPad + dp(2))
+                    background = ItvOverlayTactileStyle.tactilePaperCard(context, cornerRadiusDp = 22f)
+                    elevation = dp(10).toFloat()
+                }
+
+                val badgeView = TextView(context).apply {
+                    text = if (showDurationPicker) "휴식 시간 선택 · 길게 쉴수록 추가 보너스" else "추천 휴식 미션"
+                    textSize = 11.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setTextColor(ItvOverlayTactileStyle.ITV_GREEN_DARK)
+                    setPadding(dp(10), dp(3), dp(10), dp(3))
+                    background = ItvOverlayTactileStyle.tactilePillBadge(context)
+                }
+                missionCard.addView(
+                    badgeView,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(10) }
+                )
+
+                fun buildActionSpannable(r: com.example.itv.domain.coaching.RestRecommendation): android.text.SpannableString {
+                    val wrappedAction = KoreanTextWrapUtils.preventAwkwardWrap(r.action)
+                    return android.text.SpannableString(wrappedAction).apply {
+                        for (phrase in r.boldPhrases) {
+                            val wrappedPhrase = KoreanTextWrapUtils.preventAwkwardWrap(phrase)
+                            val matchTarget = if (wrappedAction.contains(wrappedPhrase)) wrappedPhrase else phrase
+                            val startIdx = wrappedAction.indexOf(matchTarget)
+                            if (startIdx >= 0) {
+                                setSpan(
+                                    android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                                    startIdx,
+                                    startIdx + matchTarget.length,
+                                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                                )
+                                setSpan(
+                                    android.text.style.ForegroundColorSpan(ItvOverlayTactileStyle.TEXT_PRIMARY),
+                                    startIdx,
+                                    startIdx + matchTarget.length,
+                                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                                )
+                            }
+                        }
                     }
-                    elevation = dp(14).toFloat()
+                }
+
+                fun computeTargetInfo(restSec: Long): com.example.itv.domain.coaching.RestTargetDisplay =
+                    com.example.itv.domain.coaching.RestTimeDisplayPolicy.buildTargetDisplay(
+                        restSeconds = restSec,
+                        prepareSeconds = prepareSeconds
+                    )
+
+                // 시간별 원탭 선택 카드 3종 (30초 / 1분 / 3분)
+                val optionCardViews = mutableMapOf<com.example.itv.domain.coaching.RestDurationOption, Triple<LinearLayout, TextView, Pair<TextView, TextView>>>()
+                var onOptionTapped: ((com.example.itv.domain.coaching.RestDurationOption) -> Unit)? = null
+
+                if (showDurationPicker) {
+                    val optionsRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    com.example.itv.domain.coaching.RestDurationOption.entries.forEachIndexed { idx, opt ->
+                        val optCard = LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER_HORIZONTAL
+                            setPadding(dp(6), dp(8), dp(6), dp(9))
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { onOptionTapped?.invoke(opt) }
+                        }
+                        val timeTv = TextView(context).apply {
+                            text = opt.displayLabel(useTestModeDurations)
+                            textSize = if (isLandscape) 13.5f else 14.5f
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                            gravity = Gravity.CENTER
+                        }
+                        val capTv = TextView(context).apply {
+                            text = opt.shortCaption
+                            textSize = 10f
+                            gravity = Gravity.CENTER
+                            setPadding(0, dp(2), 0, dp(2))
+                        }
+                        val bonusTv = TextView(context).apply {
+                            text = opt.bonusBadge
+                            textSize = 9.5f
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                            gravity = Gravity.CENTER
+                        }
+                        optCard.addView(timeTv)
+                        optCard.addView(capTv)
+                        optCard.addView(bonusTv)
+                        optionCardViews[opt] = Triple(optCard, timeTv, capTv to bonusTv)
+
+                        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) leftMargin = dp(7)
+                        }
+                        optionsRow.addView(optCard, lp)
+                    }
+                    missionCard.addView(
+                        optionsRow,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(12) }
+                    )
                 }
 
                 val titleView = TextView(context).apply {
-                    text = KoreanTextWrapUtils.preventAwkwardWrap("📋 ${rec.title}")
-                    textSize = if (isLandscape) 15f else 16f
+                    text = KoreanTextWrapUtils.preventAwkwardWrap(activeRec.title)
+                    textSize = if (isLandscape) 15f else 16.5f
                     setTypeface(null, android.graphics.Typeface.BOLD)
-                    setTextColor(Color.rgb(27, 94, 32))
+                    setTextColor(ItvOverlayTactileStyle.TEXT_PRIMARY)
                     gravity = Gravity.CENTER_HORIZONTAL
                 }
                 missionCard.addView(titleView)
 
-                val wrappedAction = KoreanTextWrapUtils.preventAwkwardWrap(rec.action)
-                val actionSpannable = android.text.SpannableString(wrappedAction).apply {
-                    for (phrase in rec.boldPhrases) {
-                        val wrappedPhrase = KoreanTextWrapUtils.preventAwkwardWrap(phrase)
-                        val matchTarget = if (wrappedAction.contains(wrappedPhrase)) wrappedPhrase else phrase
-                        val startIdx = wrappedAction.indexOf(matchTarget)
-                        if (startIdx >= 0) {
-                            setSpan(
-                                android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
-                                startIdx,
-                                startIdx + matchTarget.length,
-                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                            )
-                            setSpan(
-                                android.text.style.ForegroundColorSpan(Color.rgb(15, 23, 42)),
-                                startIdx,
-                                startIdx + matchTarget.length,
-                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                            )
-                        }
-                    }
-                }
                 val actionView = TextView(context).apply {
-                    text = actionSpannable
-                    textSize = if (isLandscape) 13.5f else 14.5f
-                    setTextColor(Color.rgb(51, 65, 85))
+                    text = buildActionSpannable(activeRec)
+                    textSize = if (isLandscape) 13f else 14f
+                    setTextColor(ItvOverlayTactileStyle.TEXT_BODY)
                     setLineSpacing(dp(3).toFloat(), 1.25f)
                     gravity = Gravity.CENTER_HORIZONTAL
-                    setPadding(0, if (isLandscape) dp(8) else dp(12), 0, if (isLandscape) dp(8) else dp(12))
+                    setPadding(0, if (isLandscape) dp(6) else dp(10), 0, if (isLandscape) dp(8) else dp(12))
                 }
                 missionCard.addView(actionView)
 
-                val restMinutes = (restSeconds + 59L) / 60L
-                val restDisplayDesc = if (restSeconds >= 60L) "${restMinutes}분" else "${restSeconds}초"
+                var targetDisplay = computeTargetInfo(activeRestSeconds)
 
-                val targetTimeCal = java.util.Calendar.getInstance().apply {
-                    add(java.util.Calendar.SECOND, (prepareSeconds + restSeconds).toInt())
-                    if (get(java.util.Calendar.SECOND) > 0) {
-                        add(java.util.Calendar.MINUTE, 1)
-                        set(java.util.Calendar.SECOND, 0)
+                val maxCardHeight = (screenHeight - dp(if (isLandscape) 24 else 48)).coerceAtLeast(dp(200))
+                val cardHost: View = object : ScrollView(context) {
+                    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                        val cappedHeight = View.MeasureSpec.makeMeasureSpec(maxCardHeight, View.MeasureSpec.AT_MOST)
+                        super.onMeasure(widthMeasureSpec, cappedHeight)
                     }
-                }
-                val targetHour = targetTimeCal.get(java.util.Calendar.HOUR_OF_DAY)
-                val targetMinute = targetTimeCal.get(java.util.Calendar.MINUTE)
-                val targetTimeStr = String.format(java.util.Locale.KOREA, "%02d시 %02d분", targetHour, targetMinute)
-
-                val cardHost: View = if (isLandscape) {
-                    val maxCardHeight = (screenHeight - dp(24)).coerceAtLeast(dp(180))
-                    object : ScrollView(context) {
-                        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                            val cappedHeight = View.MeasureSpec.makeMeasureSpec(maxCardHeight, View.MeasureSpec.AT_MOST)
-                            super.onMeasure(widthMeasureSpec, cappedHeight)
-                        }
-                    }.apply {
-                        isVerticalScrollBarEnabled = true
-                        addView(
-                            missionCard,
-                            FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.WRAP_CONTENT
-                            )
+                }.apply {
+                    isVerticalScrollBarEnabled = true
+                    overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                    addView(
+                        missionCard,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT
                         )
-                    }
-                } else {
-                    missionCard
+                    )
+                }
+
+                var strongGuideDescView: TextView? = null
+                var normalConditionView: TextView? = null
+
+                fun formatNormalCondition(
+                    r: com.example.itv.domain.coaching.RestRecommendation,
+                    restSec: Long,
+                    disp: com.example.itv.domain.coaching.RestTargetDisplay
+                ): String = com.example.itv.domain.coaching.RestTimeDisplayPolicy.formatNormalMissionCondition(
+                    isFacedownRequired = r.isFacedownRequired,
+                    restSeconds = restSec,
+                    display = disp
+                )
+
+                fun formatStrongGuideDesc(disp: com.example.itv.domain.coaching.RestTargetDisplay): String {
+                    val approxPart = disp.approxEndTimeText?.let { "($it)" } ?: ""
+                    return "폰을 바닥에 엎어두면 화면이 꺼지며 ${disp.durationText}${approxPart} 휴식이 시작되고,\n휴식을 마치면 안내가 자동으로 사라져요."
                 }
 
                 if (isStrong) {
                     val guideBox = LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(dp(16), if (isLandscape) dp(10) else dp(14), dp(16), if (isLandscape) dp(10) else dp(14))
-                        background = GradientDrawable().apply {
-                            setColor(Color.rgb(241, 248, 233))
-                            setStroke(dp(1), Color.rgb(200, 230, 201))
-                            cornerRadius = dp(14).toFloat()
-                        }
+                        setPadding(dp(16), if (isLandscape) dp(10) else dp(12), dp(16), if (isLandscape) dp(10) else dp(12))
+                        background = ItvOverlayTactileStyle.tactileInsetBox(context, cornerRadiusDp = 14f)
                     }
                     val guideTitle = TextView(context).apply {
-                        text = KoreanTextWrapUtils.preventAwkwardWrap("📱 스마트폰을 엎어두면 휴식이 시작돼요")
-                        textSize = 14f
+                        text = KoreanTextWrapUtils.preventAwkwardWrap("스마트폰을 엎어두면 휴식이 시작돼요")
+                        textSize = 13.5f
                         setTypeface(null, android.graphics.Typeface.BOLD)
-                        setTextColor(Color.rgb(46, 125, 50))
+                        setTextColor(ItvOverlayTactileStyle.ITV_GREEN_DARK)
                         gravity = Gravity.CENTER_HORIZONTAL
                         setPadding(0, 0, 0, dp(4))
                     }
                     guideBox.addView(guideTitle)
 
                     val guideDesc = TextView(context).apply {
-                        text = KoreanTextWrapUtils.preventAwkwardWrap(
-                            "폰을 바닥에 엎어두면 화면이 꺼지며 ${restDisplayDesc} 휴식이 시작되고,\n휴식을 완료하면 개입이 자동으로 사라집니다."
-                        )
-                        textSize = 12.5f
-                        setTextColor(Color.rgb(55, 65, 81))
+                        text = KoreanTextWrapUtils.preventAwkwardWrap(formatStrongGuideDesc(targetDisplay))
+                        textSize = 12.2f
+                        setTextColor(ItvOverlayTactileStyle.TEXT_BODY)
                         gravity = Gravity.CENTER_HORIZONTAL
                         setLineSpacing(dp(2).toFloat(), 1.2f)
                     }
+                    strongGuideDescView = guideDesc
                     guideBox.addView(guideDesc)
-                    missionCard.addView(guideBox)
+                    missionCard.addView(
+                        guideBox,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    )
                 } else {
-                    val conditionText = if (rec.isFacedownRequired) {
-                        "※ 10초 내 폰을 바닥에 엎어두면 화면이 꺼지고 ${targetTimeStr}까지 (${restDisplayDesc}) 휴식돼요."
-                    } else {
-                        "※ 10초 내 화면을 끄고 ${targetTimeStr}까지 (${restDisplayDesc}) 쉬어주세요."
-                    }
                     val conditionView = TextView(context).apply {
-                        text = KoreanTextWrapUtils.preventAwkwardWrap(conditionText)
-                        textSize = 12.5f
+                        text = KoreanTextWrapUtils.preventAwkwardWrap(
+                            formatNormalCondition(activeRec, activeRestSeconds, targetDisplay)
+                        )
+                        textSize = 12.2f
                         setTypeface(null, android.graphics.Typeface.BOLD)
-                        setTextColor(Color.rgb(100, 116, 139))
+                        setTextColor(ItvOverlayTactileStyle.TEXT_MUTED)
                         gravity = Gravity.CENTER_HORIZONTAL
-                        setPadding(0, 0, 0, if (isLandscape) dp(10) else dp(14))
+                        setLineSpacing(dp(2).toFloat(), 1.18f)
+                        setPadding(0, 0, 0, if (isLandscape) dp(10) else dp(12))
                     }
+                    normalConditionView = conditionView
                     missionCard.addView(conditionView)
 
                     val acceptButton = Button(context).apply {
@@ -1979,10 +2147,13 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                         textSize = 14.5f
                         setTypeface(null, android.graphics.Typeface.BOLD)
                         setTextColor(Color.WHITE)
-                        background = GradientDrawable().apply {
-                            setColor(Color.rgb(46, 125, 50))
-                            cornerRadius = dp(12).toFloat()
-                        }
+                        isAllCaps = false
+                        background = ItvOverlayTactileStyle.tactileButtonBackground(
+                            context = context,
+                            fillColor = ItvOverlayTactileStyle.ITV_GREEN,
+                            strokeColor = ItvOverlayTactileStyle.ITV_GREEN_DARK,
+                            cornerRadiusDp = 13f
+                        )
                         setOnClickListener { btn ->
                             btn.isEnabled = false
                             s.reaction?.let { handler.removeCallbacks(it) }
@@ -1990,10 +2161,11 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                             try { wm.removeView(cardHost) } catch (_: Exception) {}
                             s.windows.remove(cardHost)
 
+                            val finalDisplay = computeTargetInfo(activeRestSeconds)
                             showMissionCountdownHud(
-                                rec = rec,
-                                targetTimeStr = targetTimeStr,
-                                restDisplayDesc = restDisplayDesc,
+                                rec = activeRec,
+                                targetTimeStr = finalDisplay.approxEndTimeText,
+                                restDisplayDesc = finalDisplay.durationText,
                                 prepareSeconds = prepareSeconds
                             )
 
@@ -2003,12 +2175,57 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                         }
                     }
                     missionCard.addView(acceptButton, LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, if (isLandscape) dp(42) else dp(48)
+                        LinearLayout.LayoutParams.MATCH_PARENT, if (isLandscape) dp(44) else dp(46)
                     ))
                 }
 
+                fun refreshDurationCardVisuals() {
+                    optionCardViews.forEach { (opt, views) ->
+                        val (optCard, timeTv, subPair) = views
+                        val (capTv, bonusTv) = subPair
+                        val isSelected = opt == activeDurationOption
+                        optCard.background = if (isSelected) {
+                            ItvOverlayTactileStyle.tactileButtonBackground(
+                                context = context,
+                                fillColor = ItvOverlayTactileStyle.ITV_GREEN,
+                                strokeColor = ItvOverlayTactileStyle.ITV_GREEN_DARK,
+                                cornerRadiusDp = 12f
+                            )
+                        } else {
+                            ItvOverlayTactileStyle.tactileInsetBox(context, cornerRadiusDp = 12f)
+                        }
+                        timeTv.setTextColor(if (isSelected) Color.WHITE else ItvOverlayTactileStyle.TEXT_PRIMARY)
+                        capTv.setTextColor(if (isSelected) Color.parseColor("#E8F5E9") else ItvOverlayTactileStyle.TEXT_MUTED)
+                        bonusTv.setTextColor(if (isSelected) Color.parseColor("#FFF59D") else ItvOverlayTactileStyle.ITV_GREEN_DARK)
+                    }
+                }
+                if (showDurationPicker) {
+                    refreshDurationCardVisuals()
+                    onOptionTapped = { tapped ->
+                        activeDurationOption = tapped
+                        activeRec = durationOptions[tapped] ?: activeRec
+                        activeRestSeconds = tapped.durationSeconds(useTestModeDurations)
+                        targetDisplay = computeTargetInfo(activeRestSeconds)
+                        refreshDurationCardVisuals()
+                        titleView.text = KoreanTextWrapUtils.preventAwkwardWrap(activeRec.title)
+                        actionView.text = buildActionSpannable(activeRec)
+                        normalConditionView?.text = KoreanTextWrapUtils.preventAwkwardWrap(
+                            formatNormalCondition(activeRec, activeRestSeconds, targetDisplay)
+                        )
+                        strongGuideDescView?.text = KoreanTextWrapUtils.preventAwkwardWrap(
+                            formatStrongGuideDesc(targetDisplay)
+                        )
+                        onDurationOptionChanged?.invoke(tapped, activeRec)
+                        // 시간 변경 시 60초 자동 정리 타이머를 새로 연장해 미션을 여유롭게 읽을 수 있도록 함
+                        s.reaction?.let { r ->
+                            handler.removeCallbacks(r)
+                            handler.postDelayed(r, 60_000L)
+                        }
+                    }
+                }
+
                 val cardX = (screenWidth - cardWidth) / 2
-                val cardY = if (isLandscape) dp(12) else ((screenHeight - dp(260)) / 2).coerceAtLeast(dp(40))
+                val cardY = if (isLandscape) dp(12) else ((screenHeight - dp(320)) / 2).coerceAtLeast(dp(28))
                 val cardParams = params(cardWidth, WindowManager.LayoutParams.WRAP_CONTENT, cardX, cardY, touch = true)
                 val addedCard = try {
                     wm.addView(cardHost, cardParams)
@@ -2020,9 +2237,9 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
                 if (!addedCard) {
                     if (!isStrong) {
                         showMissionCountdownHud(
-                            rec = rec,
-                            targetTimeStr = targetTimeStr,
-                            restDisplayDesc = restDisplayDesc,
+                            rec = activeRec,
+                            targetTimeStr = targetDisplay.approxEndTimeText,
+                            restDisplayDesc = targetDisplay.durationText,
                             prepareSeconds = prepareSeconds
                         )
                         val callback = s.reactionFinished
@@ -2124,20 +2341,9 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         }
     }
 
-    private fun formatRemainingRestText(seconds: Long): String {
-        val safeSec = seconds.coerceAtLeast(1L)
-        val min = safeSec / 60L
-        val sec = safeSec % 60L
-        return when {
-            min > 0L && sec > 0L -> "${min}분 ${sec}초"
-            min > 0L -> "${min}분"
-            else -> "${sec}초"
-        }
-    }
-
     fun showMissionCountdownHud(
         rec: com.example.itv.domain.coaching.RestRecommendation,
-        targetTimeStr: String,
+        targetTimeStr: String?,
         restDisplayDesc: String,
         prepareSeconds: Long,
         isResume: Boolean = false,
@@ -2151,45 +2357,57 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
 
         val hudCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val vPad = if (isLandscape) dp(10) else dp(14)
-            setPadding(dp(16), vPad, dp(16), vPad)
-            background = GradientDrawable().apply {
-                setColor(Color.argb(240, 255, 255, 255))
-                setStroke(dp(2), Color.rgb(46, 125, 50))
-                cornerRadius = dp(16).toFloat()
-            }
-            elevation = dp(14).toFloat()
+            gravity = Gravity.CENTER_HORIZONTAL
+            val vPad = if (isLandscape) dp(12) else dp(14)
+            setPadding(dp(16), vPad, dp(18), vPad + dp(2))
+            background = ItvOverlayTactileStyle.tactilePaperCard(context, cornerRadiusDp = 18f)
+            elevation = dp(10).toFloat()
         }
 
-        val resumeText = remainingRestSeconds?.let { formatRemainingRestText(it) }
+        val resumeText = remainingRestSeconds?.let {
+            com.example.itv.domain.coaching.RestTimeDisplayPolicy.formatDuration(it)
+        }
         val headerText = if (isResume && resumeText != null) {
-            "⏰ 남은 휴식: $resumeText"
+            "남은 휴식 · $resumeText"
         } else {
-            "⏰ 목표: $targetTimeStr ($restDisplayDesc 휴식)"
+            com.example.itv.domain.coaching.RestTimeDisplayPolicy.formatCountdownGoalBadge(
+                com.example.itv.domain.coaching.RestTargetDisplay(
+                    durationText = restDisplayDesc,
+                    approxEndTimeText = targetTimeStr?.takeIf { it.isNotBlank() }
+                )
+            )
         }
         val targetHeader = TextView(context).apply {
             text = KoreanTextWrapUtils.preventAwkwardWrap(headerText)
-            textSize = 13.5f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.rgb(27, 94, 32))
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        hudCard.addView(targetHeader)
-
-        val missionTitle = TextView(context).apply {
-            text = KoreanTextWrapUtils.preventAwkwardWrap("📋 ${rec.title}")
             textSize = 12.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.rgb(30, 41, 59))
+            setTextColor(ItvOverlayTactileStyle.ITV_GREEN_DARK)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            background = ItvOverlayTactileStyle.tactilePillBadge(context)
+        }
+        hudCard.addView(
+            targetHeader,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val missionTitle = TextView(context).apply {
+            text = KoreanTextWrapUtils.preventAwkwardWrap(rec.title)
+            textSize = 13.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(ItvOverlayTactileStyle.TEXT_PRIMARY)
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, if (isLandscape) dp(4) else dp(6), 0, dp(2))
+            setPadding(0, if (isLandscape) dp(5) else dp(7), 0, dp(2))
         }
         hudCard.addView(missionTitle)
 
         val missionDesc = TextView(context).apply {
             text = KoreanTextWrapUtils.preventAwkwardWrap(rec.action)
             textSize = 12f
-            setTextColor(Color.rgb(71, 85, 105))
+            setTextColor(ItvOverlayTactileStyle.TEXT_BODY)
             gravity = Gravity.CENTER_HORIZONTAL
             setLineSpacing(dp(2).toFloat(), 1.15f)
             setPadding(0, 0, 0, dp(6))
@@ -2203,21 +2421,21 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         if (rec.isFacedownRequired) {
             val facedownNote = TextView(context).apply {
                 text = KoreanTextWrapUtils.preventAwkwardWrap(
-                    if (isResume) "📱 폰을 엎어두면 화면이 꺼지고 휴식이 이어져요" else "📱 폰을 엎어두면 화면이 꺼져요"
+                    if (isResume) "폰을 엎어두면 화면이 꺼지고 휴식이 이어져요" else "폰을 엎어두면 화면이 꺼져요"
                 )
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(Color.rgb(194, 65, 12))
+                setTextColor(ItvOverlayTactileStyle.ALERT_WARM)
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(0, 0, 0, dp(6))
             }
             hudCard.addView(facedownNote)
         } else if (isResume) {
             val resumeNote = TextView(context).apply {
-                text = KoreanTextWrapUtils.preventAwkwardWrap("💡 화면을 끄면 남은 휴식이 이어져요")
+                text = KoreanTextWrapUtils.preventAwkwardWrap("화면을 끄면 남은 휴식이 이어져요")
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(Color.rgb(46, 125, 50))
+                setTextColor(ItvOverlayTactileStyle.ITV_GREEN)
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(0, 0, 0, dp(6))
             }
@@ -2225,7 +2443,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
         }
 
         val divider = View(context).apply {
-            setBackgroundColor(Color.rgb(226, 232, 240))
+            setBackgroundColor(ItvOverlayTactileStyle.DIVIDER_WARM)
         }
         hudCard.addView(divider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
 
@@ -2235,9 +2453,9 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             setPadding(0, if (isLandscape) dp(6) else dp(8), 0, 0)
         }
         val timerLabel = TextView(context).apply {
-            text = if (isResume) "남은 휴식 시간 : " else "남은 시간 : "
-            textSize = 13f
-            setTextColor(Color.rgb(100, 116, 139))
+            text = if (isResume) "남은 휴식 시간 · " else "준비 시간 · "
+            textSize = 12.5f
+            setTextColor(ItvOverlayTactileStyle.TEXT_MUTED)
         }
         val timerCount = TextView(context).apply {
             text = if (isResume && resumeText != null) {
@@ -2247,7 +2465,7 @@ internal class CoachingOverlayFactory(private val context: Context, private val 
             }
             textSize = 15.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.rgb(220, 38, 38))
+            setTextColor(ItvOverlayTactileStyle.ALERT_RED)
         }
         timerRow.addView(timerLabel)
         timerRow.addView(timerCount)

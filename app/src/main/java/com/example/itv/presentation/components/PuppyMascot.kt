@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -394,13 +395,18 @@ private data class MotionFrame(
  * Computes the 3.8~4.2s one-shot expressive animation frame (`progress` in 0f..1f) for each mood.
  * When `progress >= 0.999f`, returns a clean zero-motion resting pose so no battery/CPU is spent idling.
  */
-private fun evaluateMoodMotion(mood: PuppyMood, progress: Float): MotionFrame {
+private fun evaluateMoodMotion(
+    mood: PuppyMood,
+    progress: Float,
+    comfort: Float = 0f
+): MotionFrame {
     val p = progress.coerceIn(0f, 1f)
     if (p >= 0.999f) {
         return MotionFrame(isPlaying = false)
     }
     // Smooth fade-out envelope during the last 12% of the 4s clip so landing into rest is seamless
     val tailFade = if (p > 0.88f) ((1f - p) / 0.12f).coerceIn(0f, 1f) else 1f
+    val c = comfort.coerceIn(0f, 1f)
 
     return when (mood) {
         PuppyMood.BRIGHT -> {
@@ -437,29 +443,33 @@ private fun evaluateMoodMotion(mood: PuppyMood, progress: Float): MotionFrame {
         }
 
         PuppyMood.SAD -> {
-            // Heavy sighing slump down & slow drooping sway
-            val sigh = (0.5f - 0.5f * sin(p * PI * 3.0 + PI * 0.5)).toFloat() * tailFade
+            // Heavy sighing slump softens into a gentle happy sway as comfort rises (0f -> 1f)
+            val sigh = (0.5f - 0.5f * sin(p * PI * 3.0 + PI * 0.5)).toFloat() * tailFade * (1f - c * 0.72f)
+            val happyWave = sin(p * PI * 4.0).toFloat() * tailFade * c
+            val happyBounce = abs(sin(p * PI * 3.0)).toFloat() * tailFade * c
             MotionFrame(
-                tyFraction = 0.028f * sigh,
-                rotDeg = -3.2f * sigh,
-                scaleX = 1f + 0.032f * sigh,
-                scaleY = 1f - 0.045f * sigh,
-                shadowScale = 1f + 0.08f * sigh,
+                tyFraction = 0.028f * sigh - 0.020f * happyBounce,
+                rotDeg = -3.2f * sigh + 3.0f * happyWave,
+                scaleX = 1f + 0.032f * sigh + 0.012f * (1f - happyBounce) * tailFade * c,
+                scaleY = 1f - 0.045f * sigh + 0.016f * happyBounce,
+                shadowScale = 1f + 0.08f * sigh - 0.04f * happyBounce,
                 isPlaying = true
             )
         }
 
         PuppyMood.ANGRY -> {
-            // 4 rhythmic forward-leaning barking lunges toward the screen!
-            val bark = computeBarkPulse(p) * tailFade
+            // 4 rhythmic forward-leaning barking lunges calm down smoothly as comfort rises (0f -> 1f)
+            val bark = computeBarkPulse(p) * tailFade * (1f - c * 1.45f).coerceIn(0f, 1f)
             val microShake = sin(p * PI * 38.0).toFloat() * 0.012f * bark
+            val happyWave = sin(p * PI * 4.0).toFloat() * tailFade * c
+            val happyBounce = abs(sin(p * PI * 3.0)).toFloat() * tailFade * c
             MotionFrame(
                 txFraction = microShake,
-                tyFraction = -0.045f * bark,
-                rotDeg = -4.0f * bark,
-                scaleX = 1f + 0.065f * bark,
-                scaleY = 1f + 0.055f * bark,
-                shadowScale = 1f + 0.06f * bark,
+                tyFraction = -0.045f * bark - 0.020f * happyBounce,
+                rotDeg = -4.0f * bark + 3.0f * happyWave,
+                scaleX = 1f + 0.065f * bark + 0.012f * (1f - happyBounce) * tailFade * c,
+                scaleY = 1f + 0.055f * bark + 0.016f * happyBounce,
+                shadowScale = 1f + 0.06f * bark - 0.04f * happyBounce,
                 barkPulse = bark,
                 isPlaying = true
             )
@@ -508,7 +518,8 @@ fun EquippedPuppyMascot(
     mood: PuppyMood = PuppyMood.SMILE,
     replayKey: Int = 0,
     showGroundShadow: Boolean = false,
-    animateMood: Boolean = true
+    animateMood: Boolean = true,
+    comfortProgress: Float = 0f
 ) {
     val context = LocalContext.current
     val spec = remember(mood) { PuppyPoseCatalog.specFor(mood) }
@@ -561,6 +572,20 @@ fun EquippedPuppyMascot(
         )
     }
 
+    // Gradual 3-stage facial comfort morphing (0f = raw mood -> 0.5f = softening -> 1f = reconciled smile)
+    val comfortAnim = remember(mood) { Animatable(comfortProgress.coerceIn(0f, 1f)) }
+    LaunchedEffect(mood, comfortProgress, animateMood) {
+        val target = comfortProgress.coerceIn(0f, 1f)
+        if (!animateMood) {
+            comfortAnim.snapTo(target)
+        } else {
+            comfortAnim.animateTo(
+                targetValue = target,
+                animationSpec = tween(durationMillis = 520)
+            )
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier,
         contentAlignment = Alignment.BottomCenter
@@ -599,7 +624,7 @@ fun EquippedPuppyMascot(
                     .offset(y = spriteH * spec.shadowOffsetYFraction)
             ) {
                 val p = if (animateMood) animProgress.value else 0.35f
-                val m = evaluateMoodMotion(mood, p)
+                val m = evaluateMoodMotion(mood, p, comfortAnim.value)
                 val w = size.width * m.shadowScale
                 val h = size.height * m.shadowScale
                 drawOval(
@@ -613,7 +638,8 @@ fun EquippedPuppyMascot(
         // Soft ambient mood aura centered behind the character's active silhouette (Draw phase only!)
         Canvas(modifier = Modifier.size(maxWidth, maxHeight)) {
             val p = if (animateMood) animProgress.value else 0.35f
-            val m = evaluateMoodMotion(mood, p)
+            val c = comfortAnim.value
+            val m = evaluateMoodMotion(mood, p, c)
             val txPx = spriteWPx * m.txFraction
             val tyPx = maxHeightPx * m.tyFraction
             val auraCy = if (mood == PuppyMood.SICK) size.height * 0.72f else size.height * 0.56f
@@ -623,7 +649,8 @@ fun EquippedPuppyMascot(
                 cy = auraCy + tyPx * 0.4f,
                 radius = minOf(size.width, size.height) * 0.44f,
                 progress = p,
-                isPlaying = m.isPlaying
+                isPlaying = m.isPlaying,
+                comfort = c
             )
         }
 
@@ -633,7 +660,7 @@ fun EquippedPuppyMascot(
                 .size(maxWidth, maxHeight)
                 .graphicsLayer {
                     val p = if (animateMood) animProgress.value else 0.35f
-                    val m = evaluateMoodMotion(mood, p)
+                    val m = evaluateMoodMotion(mood, p, comfortAnim.value)
                     transformOrigin = TransformOrigin(0.5f, 0.92f)
                     translationX = spriteWPx * m.txFraction
                     translationY = maxHeightPx * m.tyFraction
@@ -668,7 +695,8 @@ fun EquippedPuppyMascot(
                 // 1.5 표정 오버레이 + 감정 이펙트 (Draw phase only — zero recompositions!)
                 Canvas(modifier = Modifier.matchParentSize()) {
                     val p = if (animateMood) animProgress.value else 0.35f
-                    val m = evaluateMoodMotion(mood, p)
+                    val c = comfortAnim.value
+                    val m = evaluateMoodMotion(mood, p, c)
                     drawPoseMoodExpressionAndEffects(
                         mood = mood,
                         spec = spec,
@@ -676,7 +704,8 @@ fun EquippedPuppyMascot(
                         needsFallbackMask = asset == null,
                         progress = p,
                         barkPulse = m.barkPulse,
-                        isPlaying = m.isPlaying
+                        isPlaying = m.isPlaying,
+                        comfort = c
                     )
                 }
             }
@@ -781,14 +810,24 @@ private fun DrawScope.drawMoodBackAura(
     cy: Float,
     radius: Float,
     progress: Float,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    comfort: Float = 0f
 ) {
     val pulse = if (isPlaying) 0.88f + 0.12f * sin(progress * PI * 6.0).toFloat() else 0.92f
+    val c = comfort.coerceIn(0f, 1f)
     val tint = when (mood) {
         PuppyMood.BRIGHT -> Color(0xFF4ADE80).copy(alpha = 0.18f * pulse)
         PuppyMood.SMILE -> Color(0xFF38BDF8).copy(alpha = 0.12f * pulse)
-        PuppyMood.SAD -> Color(0xFF6366F1).copy(alpha = 0.16f * pulse)
-        PuppyMood.ANGRY -> Color(0xFFFB923C).copy(alpha = 0.19f * pulse)
+        PuppyMood.SAD -> lerp(
+            Color(0xFF6366F1).copy(alpha = 0.16f * pulse),
+            Color(0xFF38BDF8).copy(alpha = 0.13f * pulse),
+            c
+        )
+        PuppyMood.ANGRY -> lerp(
+            Color(0xFFFB923C).copy(alpha = 0.19f * pulse),
+            Color(0xFF38BDF8).copy(alpha = 0.13f * pulse),
+            c
+        )
         PuppyMood.SICK -> Color(0xFFEF4444).copy(alpha = 0.17f * pulse)
     }
     drawCircle(
@@ -813,8 +852,11 @@ private fun DrawScope.drawPoseMoodExpressionAndEffects(
     needsFallbackMask: Boolean,
     progress: Float,
     barkPulse: Float,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    comfort: Float = 0f
 ) {
+    val c = comfort.coerceIn(0f, 1f)
+    fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
     val w = size.width
     val h = size.height
     fun pt(nx: Float, ny: Float): Offset = Offset(w * nx, h * ny)
@@ -897,36 +939,48 @@ private fun DrawScope.drawPoseMoodExpressionAndEffects(
                 drawPath(lEyePath, color = ink, style = stroke)
                 drawPath(rEyePath, color = ink, style = stroke)
 
-                // Playful pink tongue & big happy smile
-                val wiggle = if (isPlaying) sin(progress * PI * 12.0).toFloat() * eyeSpan * 0.025f else 0f
-                val tHalfW = eyeSpan * 0.165f
-                val tTopY = mouthCenter.y - eyeSpan * 0.04f
+                // Playful pink tongue tucked cleanly beneath the happy smile curve (no overlapping top border)
+                val wiggle = if (isPlaying) sin(progress * PI * 12.0).toFloat() * eyeSpan * 0.022f else 0f
+                val tHalfW = eyeSpan * 0.145f
+                val tAttachY = mouthCenter.y - eyeSpan * 0.01f
+                val tCenterDipY = mouthCenter.y + eyeSpan * 0.015f
                 val tMidY = mouthCenter.y + eyeSpan * 0.14f
-                val tBotY = mouthCenter.y + eyeSpan * 0.32f
-                val tongue = Path().apply {
-                    moveTo(mouthCenter.x - tHalfW + wiggle, tTopY)
-                    lineTo(mouthCenter.x - tHalfW + wiggle, tMidY)
+                val tBotY = mouthCenter.y + eyeSpan * 0.31f
+
+                val tongueFill = Path().apply {
+                    moveTo(mouthCenter.x - tHalfW, tAttachY)
+                    quadraticTo(mouthCenter.x, tCenterDipY, mouthCenter.x + tHalfW, tAttachY)
+                    lineTo(mouthCenter.x + tHalfW + wiggle * 0.6f, tMidY)
+                    cubicTo(
+                        mouthCenter.x + tHalfW + wiggle, tBotY,
+                        mouthCenter.x - tHalfW + wiggle, tBotY,
+                        mouthCenter.x - tHalfW + wiggle * 0.6f, tMidY
+                    )
+                    close()
+                }
+                val tongueOutline = Path().apply {
+                    moveTo(mouthCenter.x - tHalfW, tAttachY)
+                    lineTo(mouthCenter.x - tHalfW + wiggle * 0.6f, tMidY)
                     cubicTo(
                         mouthCenter.x - tHalfW + wiggle, tBotY,
                         mouthCenter.x + tHalfW + wiggle, tBotY,
-                        mouthCenter.x + tHalfW + wiggle, tMidY
+                        mouthCenter.x + tHalfW + wiggle * 0.6f, tMidY
                     )
-                    lineTo(mouthCenter.x + tHalfW + wiggle, tTopY)
-                    close()
+                    lineTo(mouthCenter.x + tHalfW, tAttachY)
                 }
-                drawPath(tongue, color = Color(0xFFFF7FA3))
-                drawPath(tongue, color = ink, style = thinStroke)
+                drawPath(tongueFill, color = Color(0xFFFF86A8))
+                drawPath(tongueOutline, color = ink, style = thinStroke)
                 drawLine(
-                    color = ink,
-                    start = Offset(mouthCenter.x + wiggle, tTopY + eyeSpan * 0.03f),
-                    end = Offset(mouthCenter.x + wiggle, tMidY + eyeSpan * 0.04f),
-                    strokeWidth = thinW * 0.72f,
+                    color = ink.copy(alpha = 0.72f),
+                    start = Offset(mouthCenter.x + wiggle * 0.25f, tCenterDipY + eyeSpan * 0.045f),
+                    end = Offset(mouthCenter.x + wiggle * 0.65f, tMidY + eyeSpan * 0.045f),
+                    strokeWidth = thinW * 0.68f,
                     cap = StrokeCap.Round
                 )
 
                 val mouthTop = Path().apply {
-                    moveTo(mouthCenter.x - eyeSpan * 0.32f, mouthCenter.y - eyeSpan * 0.08f)
-                    quadraticTo(mouthCenter.x, mouthCenter.y + eyeSpan * 0.10f, mouthCenter.x + eyeSpan * 0.32f, mouthCenter.y - eyeSpan * 0.08f)
+                    moveTo(mouthCenter.x - eyeSpan * 0.30f, mouthCenter.y - eyeSpan * 0.08f)
+                    quadraticTo(mouthCenter.x, mouthCenter.y + eyeSpan * 0.10f, mouthCenter.x + eyeSpan * 0.30f, mouthCenter.y - eyeSpan * 0.08f)
                 }
                 drawPath(mouthTop, color = ink, style = thinStroke)
             }
@@ -953,116 +1007,161 @@ private fun DrawScope.drawPoseMoodExpressionAndEffects(
             }
 
             PuppyMood.SAD -> {
-                // Drooping worried eyebrows / \
-                drawLine(
-                    ink,
-                    Offset(leftEye.x - eyeSpan * 0.20f, leftEye.y - eyeSpan * 0.18f),
-                    Offset(leftEye.x + eyeSpan * 0.14f, leftEye.y - eyeSpan * 0.30f),
-                    thinW,
-                    StrokeCap.Round
-                )
-                drawLine(
-                    ink,
-                    Offset(rightEye.x + eyeSpan * 0.20f, rightEye.y - eyeSpan * 0.18f),
-                    Offset(rightEye.x - eyeSpan * 0.14f, rightEye.y - eyeSpan * 0.30f),
-                    thinW,
-                    StrokeCap.Round
-                )
+                // Soft warm pink blush gradually appears as the puppy is comforted
+                if (c > 0.04f) {
+                    val blush = Color(0xFFFFA8BC).copy(alpha = 0.34f * c)
+                    val bW = eyeSpan * 0.28f
+                    val bH = eyeSpan * 0.15f
+                    drawOval(blush, Offset(leftEye.x - eyeSpan * 0.08f - bW / 2f, leftEye.y + eyeSpan * 0.28f - bH / 2f), Size(bW, bH))
+                    drawOval(blush, Offset(rightEye.x + eyeSpan * 0.08f - bW / 2f, rightEye.y + eyeSpan * 0.28f - bH / 2f), Size(bW, bH))
+                }
+
+                // Drooping worried eyebrows / \ gradually lift and fade out as comfort rises
+                val browAlpha = (1f - c * 1.25f).coerceIn(0f, 1f)
+                if (browAlpha > 0.02f) {
+                    val outerY = lerpF(-0.18f, -0.27f, c)
+                    val innerY = lerpF(-0.30f, -0.28f, c)
+                    val browInk = ink.copy(alpha = browAlpha)
+                    drawLine(
+                        browInk,
+                        Offset(leftEye.x - eyeSpan * 0.20f, leftEye.y + eyeSpan * outerY),
+                        Offset(leftEye.x + eyeSpan * 0.14f, leftEye.y + eyeSpan * innerY),
+                        thinW,
+                        StrokeCap.Round
+                    )
+                    drawLine(
+                        browInk,
+                        Offset(rightEye.x + eyeSpan * 0.20f, rightEye.y + eyeSpan * outerY),
+                        Offset(rightEye.x - eyeSpan * 0.14f, rightEye.y + eyeSpan * innerY),
+                        thinW,
+                        StrokeCap.Round
+                    )
+                }
 
                 val eyeR = eyeSpan * 0.145f
-                val lC = Offset(leftEye.x, leftEye.y + eyeSpan * 0.03f)
-                val rC = Offset(rightEye.x, rightEye.y + eyeSpan * 0.03f)
+                val eyeDrop = eyeSpan * lerpF(0.03f, 0f, c)
+                val lC = Offset(leftEye.x, leftEye.y + eyeDrop)
+                val rC = Offset(rightEye.x, rightEye.y + eyeDrop)
                 drawCircle(color = ink, radius = eyeR, center = lC)
                 drawCircle(color = ink, radius = eyeR, center = rC)
-                drawCircle(color = Color.White, radius = eyeR * 0.38f, center = Offset(lC.x - eyeR * 0.25f, lC.y - eyeR * 0.25f))
-                drawCircle(color = Color.White, radius = eyeR * 0.38f, center = Offset(rC.x - eyeR * 0.25f, rC.y - eyeR * 0.25f))
+                drawCircle(color = Color.White, radius = eyeR * lerpF(0.38f, 0.34f, c), center = Offset(lC.x - eyeR * 0.26f, lC.y - eyeR * 0.26f))
+                drawCircle(color = Color.White, radius = eyeR * lerpF(0.38f, 0.34f, c), center = Offset(rC.x - eyeR * 0.26f, rC.y - eyeR * 0.26f))
 
-                drawArc(
-                    color = Color(0xFF7DD3FC),
-                    startAngle = 20f,
-                    sweepAngle = 140f,
-                    useCenter = false,
-                    topLeft = Offset(lC.x - eyeR * 1.1f, lC.y - eyeR * 0.45f),
-                    size = Size(eyeR * 2.2f, eyeR * 1.6f),
-                    style = Stroke(width = thinW * 0.85f, cap = StrokeCap.Round)
-                )
-                drawArc(
-                    color = Color(0xFF7DD3FC),
-                    startAngle = 20f,
-                    sweepAngle = 140f,
-                    useCenter = false,
-                    topLeft = Offset(rC.x - eyeR * 1.1f, rC.y - eyeR * 0.45f),
-                    size = Size(eyeR * 2.2f, eyeR * 1.6f),
-                    style = Stroke(width = thinW * 0.85f, cap = StrokeCap.Round)
-                )
-
-                val frown = Path().apply {
-                    moveTo(mouthCenter.x - eyeSpan * 0.24f, mouthCenter.y + eyeSpan * 0.10f)
-                    quadraticTo(mouthCenter.x, mouthCenter.y - eyeSpan * 0.10f, mouthCenter.x + eyeSpan * 0.24f, mouthCenter.y + eyeSpan * 0.10f)
-                }
-                drawPath(frown, color = ink, style = thinStroke)
-
-                // Animated flowing tears during the 4s clip; clean resting teardrop once settled
-                if (isPlaying) {
-                    val dropStarts = listOf(
-                        Offset(lC.x - eyeSpan * 0.08f, lC.y + eyeSpan * 0.20f) to 0.0f,
-                        Offset(rC.x + eyeSpan * 0.08f, rC.y + eyeSpan * 0.20f) to 0.45f
+                // Lower-lid tear sheen fades out smoothly as the puppy dries its tears
+                val sheenAlpha = (1f - c * 1.55f).coerceIn(0f, 1f)
+                if (sheenAlpha > 0.02f) {
+                    val sheenColor = Color(0xFF7DD3FC).copy(alpha = sheenAlpha)
+                    drawArc(
+                        color = sheenColor,
+                        startAngle = 20f,
+                        sweepAngle = 140f,
+                        useCenter = false,
+                        topLeft = Offset(lC.x - eyeR * 1.1f, lC.y - eyeR * 0.45f),
+                        size = Size(eyeR * 2.2f, eyeR * 1.6f),
+                        style = Stroke(width = thinW * 0.85f, cap = StrokeCap.Round)
                     )
-                    dropStarts.forEach { (startPos, offsetPhase) ->
-                        val t = (progress * 3.2f + offsetPhase) % 1f
-                        val alpha = when {
-                            t < 0.15f -> t / 0.15f
-                            t > 0.78f -> (1f - t) / 0.22f
-                            else -> 1f
-                        }.coerceIn(0f, 1f)
+                    drawArc(
+                        color = sheenColor,
+                        startAngle = 20f,
+                        sweepAngle = 140f,
+                        useCenter = false,
+                        topLeft = Offset(rC.x - eyeR * 1.1f, rC.y - eyeR * 0.45f),
+                        size = Size(eyeR * 2.2f, eyeR * 1.6f),
+                        style = Stroke(width = thinW * 0.85f, cap = StrokeCap.Round)
+                    )
+                }
+
+                // Continuous vector morph: sad frown (0f) -> softened gentle mouth (0.5f) -> warm smile (1f)
+                val halfW = eyeSpan * lerpF(0.24f, 0.29f, c)
+                val endY = mouthCenter.y + eyeSpan * lerpF(0.10f, -0.02f, c)
+                val midY = mouthCenter.y + eyeSpan * lerpF(-0.05f, -0.06f, c)
+                val ctrlY = mouthCenter.y + eyeSpan * lerpF(-0.025f, 0.16f, c)
+                val sadToSmile = Path().apply {
+                    moveTo(mouthCenter.x - halfW, endY)
+                    quadraticTo(mouthCenter.x - halfW * 0.5f, ctrlY, mouthCenter.x, midY)
+                    quadraticTo(mouthCenter.x + halfW * 0.5f, ctrlY, mouthCenter.x + halfW, endY)
+                }
+                drawPath(sadToSmile, color = ink, style = thinStroke)
+
+                // Animated flowing tears fade away smoothly as comfort progresses
+                val tearFade = (1f - c * 1.65f).coerceIn(0f, 1f)
+                if (tearFade > 0.02f) {
+                    if (isPlaying) {
+                        val dropStarts = listOf(
+                            Offset(lC.x - eyeSpan * 0.08f, lC.y + eyeSpan * 0.20f) to 0.0f,
+                            Offset(rC.x + eyeSpan * 0.08f, rC.y + eyeSpan * 0.20f) to 0.45f
+                        )
+                        dropStarts.forEach { (startPos, offsetPhase) ->
+                            val t = (progress * 3.2f + offsetPhase) % 1f
+                            val alpha = when {
+                                t < 0.15f -> t / 0.15f
+                                t > 0.78f -> (1f - t) / 0.22f
+                                else -> 1f
+                            }.coerceIn(0f, 1f) * tearFade
+                            drawBlueTeardrop(
+                                center = Offset(startPos.x, startPos.y + t * eyeSpan * 0.48f),
+                                dropW = eyeSpan * 0.17f,
+                                strokeW = thinW * 0.65f,
+                                alpha = alpha
+                            )
+                        }
+                    } else {
                         drawBlueTeardrop(
-                            center = Offset(startPos.x, startPos.y + t * eyeSpan * 0.48f),
+                            center = Offset(rC.x + eyeSpan * 0.09f, rC.y + eyeSpan * 0.30f),
                             dropW = eyeSpan * 0.17f,
                             strokeW = thinW * 0.65f,
-                            alpha = alpha
+                            alpha = 0.95f * tearFade
                         )
                     }
-                } else {
-                    drawBlueTeardrop(
-                        center = Offset(rC.x + eyeSpan * 0.09f, rC.y + eyeSpan * 0.30f),
-                        dropW = eyeSpan * 0.17f,
-                        strokeW = thinW * 0.65f,
-                        alpha = 0.95f
-                    )
                 }
             }
 
             PuppyMood.ANGRY -> {
-                val heat = Color(0xFFFB923C).copy(alpha = 0.32f + 0.18f * barkPulse)
-                val bW = eyeSpan * 0.30f
-                val bH = eyeSpan * 0.16f
-                drawOval(heat, Offset(leftEye.x - eyeSpan * 0.08f - bW / 2f, leftEye.y + eyeSpan * 0.26f - bH / 2f), Size(bW, bH))
-                drawOval(heat, Offset(rightEye.x + eyeSpan * 0.08f - bW / 2f, rightEye.y + eyeSpan * 0.26f - bH / 2f), Size(bW, bH))
+                val effectiveBark = barkPulse * (1f - c * 1.65f).coerceIn(0f, 1f)
+                val blushColor = lerp(Color(0xFFFB923C), Color(0xFFFFA8BC), c)
+                    .copy(alpha = lerpF(0.32f + 0.18f * effectiveBark, 0.34f, c))
+                val bW = eyeSpan * lerpF(0.30f, 0.28f, c)
+                val bH = eyeSpan * lerpF(0.16f, 0.15f, c)
+                drawOval(blushColor, Offset(leftEye.x - eyeSpan * 0.08f - bW / 2f, leftEye.y + eyeSpan * 0.27f - bH / 2f), Size(bW, bH))
+                drawOval(blushColor, Offset(rightEye.x + eyeSpan * 0.08f - bW / 2f, rightEye.y + eyeSpan * 0.27f - bH / 2f), Size(bW, bH))
 
-                // Sharp furrowed V-shaped angry brows \ /
-                drawLine(
-                    ink,
-                    Offset(leftEye.x - eyeSpan * 0.24f, leftEye.y - eyeSpan * 0.24f),
-                    Offset(leftEye.x + eyeSpan * 0.20f, leftEye.y - eyeSpan * 0.06f),
-                    lineW * 1.08f,
-                    StrokeCap.Round
-                )
-                drawLine(
-                    ink,
-                    Offset(rightEye.x + eyeSpan * 0.24f, rightEye.y - eyeSpan * 0.24f),
-                    Offset(rightEye.x - eyeSpan * 0.20f, rightEye.y - eyeSpan * 0.06f),
-                    lineW * 1.08f,
-                    StrokeCap.Round
-                )
+                // Furrowed V-shaped angry brows \ / gradually relax and fade as anger softens
+                val browAlpha = (1f - c * 1.2f).coerceIn(0f, 1f)
+                if (browAlpha > 0.02f) {
+                    val innerY = lerpF(-0.06f, -0.22f, c)
+                    val outerY = lerpF(-0.24f, -0.24f, c)
+                    val browInk = ink.copy(alpha = browAlpha)
+                    drawLine(
+                        browInk,
+                        Offset(leftEye.x - eyeSpan * 0.24f, leftEye.y + eyeSpan * outerY),
+                        Offset(leftEye.x + eyeSpan * 0.20f, leftEye.y + eyeSpan * innerY),
+                        lerpF(lineW * 1.08f, thinW, c),
+                        StrokeCap.Round
+                    )
+                    drawLine(
+                        browInk,
+                        Offset(rightEye.x + eyeSpan * 0.24f, rightEye.y + eyeSpan * outerY),
+                        Offset(rightEye.x - eyeSpan * 0.20f, rightEye.y + eyeSpan * innerY),
+                        lerpF(lineW * 1.08f, thinW, c),
+                        StrokeCap.Round
+                    )
+                }
 
-                val eyeR = eyeSpan * 0.14f
-                drawCircle(color = ink, radius = eyeR, center = Offset(leftEye.x + eyeSpan * 0.01f, leftEye.y + eyeSpan * 0.06f))
-                drawCircle(color = ink, radius = eyeR, center = Offset(rightEye.x - eyeSpan * 0.01f, rightEye.y + eyeSpan * 0.06f))
+                val eyeR = eyeSpan * lerpF(0.14f, 0.145f, c)
+                val lEyeC = Offset(leftEye.x + eyeSpan * lerpF(0.01f, 0f, c), leftEye.y + eyeSpan * lerpF(0.06f, 0f, c))
+                val rEyeC = Offset(rightEye.x - eyeSpan * lerpF(0.01f, 0f, c), rightEye.y + eyeSpan * lerpF(0.06f, 0f, c))
+                drawCircle(color = ink, radius = eyeR, center = lEyeC)
+                drawCircle(color = ink, radius = eyeR, center = rEyeC)
+                if (c > 0.12f) {
+                    val shineColor = Color.White.copy(alpha = ((c - 0.12f) / 0.88f).coerceIn(0f, 1f))
+                    drawCircle(color = shineColor, radius = eyeR * 0.34f, center = Offset(lEyeC.x - eyeR * 0.28f, lEyeC.y - eyeR * 0.28f))
+                    drawCircle(color = shineColor, radius = eyeR * 0.34f, center = Offset(rEyeC.x - eyeR * 0.28f, rEyeC.y - eyeR * 0.28f))
+                }
 
-                if (barkPulse > 0.15f) {
-                    // Wide barking open mouth with white fangs during each bark lunge!
-                    val openW = eyeSpan * (0.42f + 0.12f * barkPulse)
-                    val openH = eyeSpan * (0.24f + 0.15f * barkPulse)
+                if (effectiveBark > 0.15f) {
+                    // Wide barking open mouth with white fangs during Stage 1 bark lunges
+                    val openW = eyeSpan * (0.42f + 0.12f * effectiveBark)
+                    val openH = eyeSpan * (0.24f + 0.15f * effectiveBark)
                     val mc = Offset(mouthCenter.x, mouthCenter.y + eyeSpan * 0.04f)
                     drawOval(
                         color = Color(0xFFE11D48).copy(alpha = 0.88f),
@@ -1080,13 +1179,17 @@ private fun DrawScope.drawPoseMoodExpressionAndEffects(
                     drawLine(Color.White, Offset(mc.x - openW * 0.25f, fangTop), Offset(mc.x - openW * 0.20f, fangBot), thinW * 0.9f, StrokeCap.Round)
                     drawLine(Color.White, Offset(mc.x + openW * 0.25f, fangTop), Offset(mc.x + openW * 0.20f, fangBot), thinW * 0.9f, StrokeCap.Round)
                 } else {
-                    // Grumpy growling inverted-V mouth with tiny fang peeking out at rest
-                    val grumpy = Path().apply {
-                        moveTo(mouthCenter.x - eyeSpan * 0.26f, mouthCenter.y + eyeSpan * 0.10f)
-                        lineTo(mouthCenter.x, mouthCenter.y - eyeSpan * 0.06f)
-                        lineTo(mouthCenter.x + eyeSpan * 0.26f, mouthCenter.y + eyeSpan * 0.10f)
+                    // Continuous vector morph: grumpy inverted-V (0f) -> mild pout (0.5f) -> warm smile (1f)
+                    val halfW = eyeSpan * lerpF(0.26f, 0.29f, c)
+                    val endY = mouthCenter.y + eyeSpan * lerpF(0.10f, -0.02f, c)
+                    val midY = mouthCenter.y + eyeSpan * lerpF(-0.06f, -0.06f, c)
+                    val ctrlY = mouthCenter.y + eyeSpan * lerpF(0.02f, 0.16f, c)
+                    val angryToSmile = Path().apply {
+                        moveTo(mouthCenter.x - halfW, endY)
+                        quadraticTo(mouthCenter.x - halfW * 0.5f, ctrlY, mouthCenter.x, midY)
+                        quadraticTo(mouthCenter.x + halfW * 0.5f, ctrlY, mouthCenter.x + halfW, endY)
                     }
-                    drawPath(grumpy, color = ink, style = thinStroke)
+                    drawPath(angryToSmile, color = ink, style = thinStroke)
                 }
             }
 
@@ -1205,21 +1308,37 @@ private fun DrawScope.drawPoseMoodExpressionAndEffects(
         }
 
         PuppyMood.SAD -> {
-            val gloomColor = Color(0xFF6366F1).copy(alpha = 0.62f)
-            drawLine(gloomColor, pt(0.16f, 0.10f), pt(0.16f, 0.19f), thinW * 0.9f, StrokeCap.Round)
-            drawLine(gloomColor, pt(0.195f, 0.085f), pt(0.195f, 0.20f), thinW * 0.9f, StrokeCap.Round)
-            drawLine(gloomColor, pt(0.23f, 0.105f), pt(0.23f, 0.185f), thinW * 0.9f, StrokeCap.Round)
+            val gloomAlpha = 0.62f * (1f - c * 1.35f).coerceIn(0f, 1f)
+            if (gloomAlpha > 0.02f) {
+                val gloomColor = Color(0xFF6366F1).copy(alpha = gloomAlpha)
+                drawLine(gloomColor, pt(0.16f, 0.10f), pt(0.16f, 0.19f), thinW * 0.9f, StrokeCap.Round)
+                drawLine(gloomColor, pt(0.195f, 0.085f), pt(0.195f, 0.20f), thinW * 0.9f, StrokeCap.Round)
+                drawLine(gloomColor, pt(0.23f, 0.105f), pt(0.23f, 0.185f), thinW * 0.9f, StrokeCap.Round)
+            }
+            if (c > 0.55f) {
+                val starAlpha = ((c - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                val bob = if (isPlaying) sin(progress * PI * 6.0).toFloat() * h * 0.012f else 0f
+                drawFourPointStar(
+                    center = Offset(pt(0.84f, 0.16f).x, pt(0.84f, 0.16f).y - bob),
+                    radius = w * 0.042f,
+                    color = Color(0xFF38BDF8).copy(alpha = starAlpha)
+                )
+            }
         }
 
         PuppyMood.ANGRY -> {
-            val angerCenter = pt(0.76f, 0.15f)
-            val angerR = w * 0.045f * (1f + barkPulse * 0.25f)
-            drawRedAngerMark(center = angerCenter, r = angerR, strokeW = thinW * 1.05f)
+            val angerAlpha = (1f - c * 1.45f).coerceIn(0f, 1f)
+            val effectiveBark = barkPulse * (1f - c * 1.65f).coerceIn(0f, 1f)
+            if (angerAlpha > 0.02f) {
+                val angerCenter = pt(0.76f, 0.15f)
+                val angerR = w * 0.045f * (1f + effectiveBark * 0.25f) * (0.72f + 0.28f * angerAlpha)
+                drawRedAngerMark(center = angerCenter, r = angerR, strokeW = thinW * 1.05f, alpha = angerAlpha)
+            }
 
-            if (barkPulse > 0.10f) {
-                val arcColor = Color(0xFFF97316).copy(alpha = (0.45f + 0.55f * barkPulse).coerceIn(0f, 1f))
-                val rArc1 = w * (0.055f + 0.022f * barkPulse)
-                val rArc2 = w * (0.095f + 0.028f * barkPulse)
+            if (effectiveBark > 0.10f) {
+                val arcColor = Color(0xFFF97316).copy(alpha = (0.45f + 0.55f * effectiveBark).coerceIn(0f, 1f))
+                val rArc1 = w * (0.055f + 0.022f * effectiveBark)
+                val rArc2 = w * (0.095f + 0.028f * effectiveBark)
                 val rightOrigin = pt(0.76f, 0.38f)
                 drawArc(
                     color = arcColor,
@@ -1248,6 +1367,16 @@ private fun DrawScope.drawPoseMoodExpressionAndEffects(
                     topLeft = Offset(leftOrigin.x - rArc1, leftOrigin.y - rArc1),
                     size = Size(rArc1 * 2f, rArc1 * 2f),
                     style = Stroke(thinW, cap = StrokeCap.Round)
+                )
+            }
+
+            if (c > 0.55f) {
+                val starAlpha = ((c - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                val bob = if (isPlaying) sin(progress * PI * 6.0).toFloat() * h * 0.012f else 0f
+                drawFourPointStar(
+                    center = Offset(pt(0.84f, 0.16f).x, pt(0.84f, 0.16f).y - bob),
+                    radius = w * 0.042f,
+                    color = Color(0xFF38BDF8).copy(alpha = starAlpha)
                 )
             }
         }
@@ -1344,10 +1473,15 @@ private fun DrawScope.drawBlueTeardrop(
     )
 }
 
-private fun DrawScope.drawRedAngerMark(center: Offset, r: Float, strokeW: Float) {
+private fun DrawScope.drawRedAngerMark(
+    center: Offset,
+    r: Float,
+    strokeW: Float,
+    alpha: Float = 1f
+) {
     val gap = r * 0.26f
     val angerStroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val angerRed = Color(0xFFEF4444)
+    val angerRed = Color(0xFFEF4444).copy(alpha = alpha.coerceIn(0f, 1f))
     listOf(-1f to -1f, 1f to -1f, -1f to 1f, 1f to 1f).forEach { (sx, sy) ->
         val corner = Path().apply {
             moveTo(center.x + sx * r, center.y + sy * gap)

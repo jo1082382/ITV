@@ -1,6 +1,5 @@
 package com.example.itv.presentation.auth
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -21,6 +20,14 @@ import androidx.compose.ui.unit.sp
 import com.example.itv.domain.auth.AuthProvider
 import com.example.itv.domain.auth.UserProfile
 import com.example.itv.infrastructure.cloud.CloudSyncStatus
+import com.example.itv.presentation.components.ItvCardSurface
+import com.example.itv.presentation.components.ItvInkBorder
+import com.example.itv.presentation.components.ItvInkShadow
+import com.example.itv.presentation.components.ItvSubScreenTopBar
+import com.example.itv.presentation.components.ItvTactileActionButton
+import com.example.itv.presentation.components.ItvTactileCard
+import com.example.itv.presentation.components.ItvTactileConfirmDialog
+import com.example.itv.presentation.components.LocalDarkTheme
 import com.example.itv.presentation.components.PuppyFaceMascot
 import java.time.Instant
 import java.time.ZoneId
@@ -81,7 +88,7 @@ fun AccountSettingsScreen(
     LaunchedEffect(uiState) {
         when (val state = uiState) {
             is AuthUiState.Success -> {
-                Toast.makeText(context, state.message, Toast.LENGTH_SHORT).show()
+                com.example.itv.presentation.components.ItvToast.success(context, state.message)
                 viewModel.resetState()
                 if (state.message.contains("삭제")) {
                     onAccountDeleted()
@@ -92,7 +99,7 @@ fun AccountSettingsScreen(
                 }
             }
             is AuthUiState.Error -> {
-                Toast.makeText(context, state.message, Toast.LENGTH_LONG).show()
+                com.example.itv.presentation.components.ItvToast.error(context, state.message, isLong = true)
                 viewModel.resetState()
             }
             is AuthUiState.RequiresRecentLogin -> {
@@ -104,17 +111,11 @@ fun AccountSettingsScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("계정 관리", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
-                navigationIcon = {
-                    TextButton(onClick = onNavigateBack) {
-                        Text("‹ 뒤로", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
+            ItvSubScreenTopBar(
+                title = "계정 관리",
+                onNavigateBack = onNavigateBack
             )
         },
         modifier = Modifier.fillMaxSize()
@@ -165,53 +166,50 @@ fun AccountSettingsScreen(
 
             // 3. 로그아웃 버튼 (소셜 로그인: 구글, 네이버, 카카오 로그인 사용자에게만 노출)
             if (isSocialLoggedIn) {
-                OutlinedButton(
+                ItvTactileActionButton(
+                    text = "로그아웃",
                     onClick = { showSignOutConfirmDialog = true },
                     enabled = uiState !is AuthUiState.Loading && !cloudSyncStatus.isSyncing,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("로그아웃", fontSize = 14.sp)
-                }
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             // 4. 구글 플레이 정책 준수: 계정 및 데이터 삭제 (회원 탈퇴)
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+            val isDark = LocalDarkTheme.current
+            ItvTactileCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                containerColor = if (isDark) Color(0xFF2B1A19) else Color(0xFFFFF5F4),
+                borderColor = if (isDark) Color(0xFF8C4540) else Color(0xFFD67A73),
+                shadowColor = ItvInkShadow,
+                borderWidth = 1.6.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 3.dp
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "⚠️ 계정 및 데이터 영구 삭제",
-                        fontWeight = FontWeight.Bold,
+                        text = "계정 및 데이터 영구 삭제",
+                        fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.error
                     )
                     Text(
-                        text = "계정 삭제 시 시청 통계, 목표 설정 등 기기 및 서버의 모든 데이터가 즉시 파기되며 복구할 수 없습니다. (Google Play 계정 삭제 정책 준수)",
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
+                        text = "계정을 삭제하면 시청 통계와 목표 설정 등 기기 및 서버의 모든 데이터가 즉시 사라지며 복구할 수 없어요. (Google Play 계정 삭제 정책 준수)",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(
+                    ItvTactileActionButton(
+                        text = "계정 영구 삭제 (회원 탈퇴)",
                         onClick = { showDeleteConfirmDialog = true },
                         enabled = uiState !is AuthUiState.Loading,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth().height(42.dp)
-                    ) {
-                        Text("계정 영구 삭제 (회원 탈퇴)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
+                        primary = true,
+                        destructive = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -228,111 +226,51 @@ fun AccountSettingsScreen(
 
     // 로그아웃 확인 팝업 (다른 계정 간 기기 데이터 혼합 방지 안내)
     if (showSignOutConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutConfirmDialog = false },
-            title = {
-                Text("로그아웃하시겠습니까?", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            },
-            text = {
-                Text(
-                    "로그아웃 전 최신 6개월 기록과 설정이 클라우드에 백업됩니다.\n이후 다른 계정과 기록이 섞이지 않도록 이 기기의 로컬 데이터는 초기화됩니다.",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSignOutConfirmDialog = false
-                        viewModel.signOut()
-                    }
-                ) {
-                    Text("로그아웃", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutConfirmDialog = false }) {
-                    Text("취소")
-                }
-            },
-            shape = RoundedCornerShape(18.dp)
+        ItvTactileConfirmDialog(
+            onDismiss = { showSignOutConfirmDialog = false },
+            title = "로그아웃할까요?",
+            message = "로그아웃하기 전에 최근 6개월 기록과 설정을 클라우드에 백업해요.\n이후 다른 계정과 기록이 섞이지 않도록 이 기기의 로컬 데이터는 초기화돼요.",
+            confirmLabel = "로그아웃",
+            onConfirm = {
+                showSignOutConfirmDialog = false
+                viewModel.signOut()
+            }
         )
     }
 
     // 계정 영구 삭제 확인 팝업 (실수 방지용 2단계 확인 다이얼로그)
     if (showDeleteConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirmDialog = false },
-            title = {
-                Text("정말 계정을 삭제하시겠습니까?", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            },
-            text = {
-                Text(
-                    "계정을 삭제하면 지금까지 기록된 모든 숏폼 시청 통계 및 코칭 설정이 완전히 삭제됩니다.\n삭제된 데이터는 절대 복구할 수 없습니다.",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteConfirmDialog = false
-                        viewModel.deleteAccount()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("영구 삭제 확인", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirmDialog = false }) {
-                    Text("취소")
-                }
-            },
-            shape = RoundedCornerShape(18.dp)
+        ItvTactileConfirmDialog(
+            onDismiss = { showDeleteConfirmDialog = false },
+            title = "정말 계정을 삭제할까요?",
+            message = "계정을 삭제하면 지금까지 기록된 모든 숏폼 시청 통계와 코칭 설정이 완전히 사라져요.\n삭제된 데이터는 다시 복구할 수 없어요.",
+            confirmLabel = "영구 삭제",
+            confirmDestructive = true,
+            onConfirm = {
+                showDeleteConfirmDialog = false
+                viewModel.deleteAccount()
+            }
         )
     }
 
     // Google 보안 정책(RequiresRecentLogin)으로 인한 1회 본인 재인증 요청 다이얼로그
     if (showReauthRequiredDialog) {
-        AlertDialog(
-            onDismissRequest = {
+        ItvTactileConfirmDialog(
+            onDismiss = {
                 showReauthRequiredDialog = false
                 viewModel.resetState()
             },
-            title = {
-                Text("Google 본인 확인 필요", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            },
-            text = {
-                Text(
-                    "Google 보안 정책상 소셜 계정 영구 삭제는 최근 1회의 본인 인증이 필요합니다.\n\n아래 버튼을 누르면 본인 계정 확인 팝업이 뜨며, 확인 시 즉시 계정 영구 삭제가 진행됩니다.",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showReauthRequiredDialog = false
-                        viewModel.resetState()
-                        onGoogleSignInRequested { idToken ->
-                            viewModel.deleteAccount(idToken)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("본인 확인 후 영구 삭제", fontWeight = FontWeight.Bold)
+            title = "Google 본인 확인이 필요해요",
+            message = "Google 보안 정책상 소셜 계정을 영구 삭제하려면 최근 1회의 본인 인증이 필요해요.\n\n아래 버튼을 누르면 본인 계정 확인 창이 뜨고, 확인 즉시 계정이 영구 삭제돼요.",
+            confirmLabel = "본인 확인 후 삭제",
+            confirmDestructive = true,
+            onConfirm = {
+                showReauthRequiredDialog = false
+                viewModel.resetState()
+                onGoogleSignInRequested { idToken ->
+                    viewModel.deleteAccount(idToken)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showReauthRequiredDialog = false
-                    viewModel.resetState()
-                }) {
-                    Text("취소")
-                }
-            },
-            shape = RoundedCornerShape(18.dp)
+            }
         )
     }
 }
@@ -342,13 +280,15 @@ fun AccountSettingsScreen(
  */
 @Composable
 private fun AccountProfileCard(currentUser: UserProfile?) {
-    Card(
+    ItvTactileCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        shape = RoundedCornerShape(18.dp),
+        containerColor = ItvCardSurface,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Row(
             modifier = Modifier.padding(18.dp),
@@ -499,32 +439,34 @@ private fun GuestAccountLinkingSection(
     onLinkKakao: () -> Unit,
     onLinkNaver: () -> Unit
 ) {
-    Card(
+    ItvTactileCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+        shape = RoundedCornerShape(18.dp),
+        containerColor = ItvCardSurface,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "💡 계정 안전 보관 및 연동",
-                fontWeight = FontWeight.Bold,
+                text = "계정 안전 보관 및 연동",
+                fontWeight = FontWeight.ExtraBold,
                 fontSize = 14.5.sp,
                 color = MaterialTheme.colorScheme.primary
             )
             Text(
                 text = if (lastProvider != null) {
-                    "이전에 사용하시던 계정이나 새로운 소셜 계정으로 연결하면 시청 기록과 목표 설정을 안전하게 보관할 수 있습니다."
+                    "이전에 쓰던 계정이나 새 소셜 계정으로 연결하면 시청 기록과 목표 설정을 안전하게 보관할 수 있어요."
                 } else {
-                    "현재 임시 게스트 상태입니다. 기기 변경이나 앱 삭제 시에도 지금까지의 시청 기록과 목표 설정을 안전하게 유지하려면 소셜 계정을 연동해 주세요."
+                    "현재 임시 게스트 상태예요. 기기를 바꾸거나 앱을 다시 설치해도 지금까지의 시청 기록과 목표를 지키려면 소셜 계정을 연동해 주세요."
                 },
                 fontSize = 12.sp,
-                lineHeight = 16.5.sp,
+                lineHeight = 17.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
@@ -765,20 +707,15 @@ private fun CloudBackupStatusCard(
         }
     }
 
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSocialLoggedIn) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            }
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-        ),
-        modifier = Modifier.fillMaxWidth()
+    ItvTactileCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        containerColor = ItvCardSurface,
+        borderColor = ItvInkBorder,
+        shadowColor = ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -790,8 +727,8 @@ private fun CloudBackupStatusCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isSocialLoggedIn) "☁️ 6개월 클라우드 자동 백업" else "📱 로컬 전용 저장 모드",
-                    fontWeight = FontWeight.Bold,
+                    text = if (isSocialLoggedIn) "6개월 클라우드 자동 백업" else "로컬 전용 저장 모드",
+                    fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -819,16 +756,16 @@ private fun CloudBackupStatusCard(
 
             if (isSocialLoggedIn) {
                 Text(
-                    text = "최근 6개월의 휴대폰·숏폼·수면 기록, 도장, 코디·보상, 목표 설정이 Firebase 클라우드에 매일 자동 백업됩니다.",
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
+                    text = "최근 6개월의 휴대폰·숏폼·수면 기록, 도장, 꾸미기·보상, 목표 설정이 클라우드에 매일 자동 백업돼요.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = when {
-                        syncStatus.isSyncing -> "동기화 진행 중..."
+                        syncStatus.isSyncing -> "동기화 진행 중이에요..."
                         formattedLastBackup != null -> "마지막 백업: $formattedLastBackup"
-                        else -> "아직 백업 이력이 없습니다. 아래 버튼으로 바로 백업할 수 있어요."
+                        else -> "아직 백업 이력이 없어요. 아래 버튼으로 바로 백업할 수 있어요."
                     },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -841,30 +778,17 @@ private fun CloudBackupStatusCard(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
-                OutlinedButton(
+                ItvTactileActionButton(
+                    text = if (syncStatus.isSyncing) "클라우드 백업 중..." else "지금 클라우드 백업",
                     onClick = onBackupNow,
                     enabled = !syncStatus.isSyncing,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp),
-                    shape = RoundedCornerShape(9.dp)
-                ) {
-                    if (syncStatus.isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("클라우드 백업 중...", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    } else {
-                        Text("지금 클라우드 백업", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                    modifier = Modifier.fillMaxWidth()
+                )
             } else {
                 Text(
-                    text = "게스트 모드에서는 최근 6개월 기록이 이 기기에만 저장됩니다. Google·카카오·네이버 중 하나의 계정으로 연동하면 기기 변경·재설치 시에도 기록과 코디가 안전하게 복원됩니다.",
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.5.sp,
+                    text = "게스트 모드에서는 최근 6개월 기록이 이 기기에만 저장돼요. Google·카카오·네이버 중 하나의 계정을 연동하면 기기를 바꾸거나 재설치해도 기록과 꾸미기가 안전하게 복원돼요.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

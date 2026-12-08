@@ -7,7 +7,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -76,11 +75,16 @@ internal fun ShortformPersonalUsageSection(summary: PersonalizedSummary?, days: 
         }
     }
 
-    OutlinedCard(
+    com.example.itv.presentation.components.ItvTactileCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(containerColor = RecordContentGreen, contentColor = CardInk)
+        shape = RoundedCornerShape(22.dp),
+        containerColor = RecordContentGreen,
+        contentColor = CardInk,
+        borderColor = com.example.itv.presentation.components.ItvInkBorder,
+        shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+        borderWidth = 1.6.dp,
+        shadowOffsetX = 1.5.dp,
+        shadowOffsetY = 3.dp
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(periodTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -541,45 +545,33 @@ private fun PersonalizedMetricsContent(m: PersonalizedTargetMetrics, accent: Col
         }
     }
 
-    // 상세 분석 모달 다이얼로그 (? 아이콘 클릭 시: 구구절절하지 않고 이해하기 쉬운 핵심 설명)
+    // 상세 분석 모달 다이얼로그 (? 아이콘 클릭 시)
     if (showDetailDialog) {
-        AlertDialog(
-            onDismissRequest = { showDetailDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("?", fontWeight = FontWeight.Bold, color = accent)
-                    Text("$targetTitle 지표 안내", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        "• 무사용일 제외: 폰이나 앱을 전혀 사용하지 않은 날은 제외하고 실제 사용한 날만 계산해 현실적인 평균을 보여줍니다.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        "• 세션 필터링: 알림 확인이나 카톡 단답 등 2분 미만의 짧은 확인은 세션 평균에서 제외하여 실제 체감 사용 지표를 정확하게 보여줍니다.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        "• 체감 세션: 숏폼은 1배(1:1), 피드·SNS·게임은 1/2배(1:2), 롱폼·일반 앱은 1/3배(1:3)로 피로도를 환산합니다.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        "• 일과/쉬는 날 모드: 평소 사용량을 학습하여 쉬는 날에는 여유 시간을, 일과 날에는 조기 집중 개입을 적용합니다.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showDetailDialog = false }) {
-                    Text("확인", fontWeight = FontWeight.Bold, color = accent)
-                }
-            }
-        )
+        com.example.itv.presentation.components.ItvTactileConfirmDialog(
+            onDismiss = { showDetailDialog = false },
+            title = "$targetTitle 지표 안내",
+            icon = "?",
+            confirmLabel = "확인했어요",
+            dismissLabel = null,
+            onConfirm = { showDetailDialog = false }
+        ) {
+            Text(
+                "• 무사용일 제외: 폰이나 앱을 전혀 쓰지 않은 날은 빼고 실제 사용한 날만 계산해 현실적인 평균을 보여줘요.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                "• 세션 필터링: 알림 확인이나 짧은 답장 등 2분 미만의 잠깐 확인은 빼고 실제 체감 사용 지표를 계산해요.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                "• 체감 세션: 숏폼은 1배(1:1), 피드·SNS·게임은 1/2배(1:2), 롱폼·일반 앱은 1/3배(1:3)로 피로도를 환산해요.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                "• 일과/쉬는 날 모드: 평소 패턴을 학습해 쉬는 날엔 여유를 두고, 일과 날엔 일찍 집중 개입을 적용해요.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
 }
 

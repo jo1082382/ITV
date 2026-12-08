@@ -2,7 +2,6 @@ package com.example.itv.presentation.widget
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -130,11 +129,12 @@ fun HomeWidgetGuideDialog(
     }
 
     val demo = WIDGET_DEMO_SAMPLES[selectedDemoIdx]
-    val avatarImage = remember(demo.mood, demo.zone, isDark) {
-        WidgetPuppyAvatarRenderer.getAvatarBitmap(
+    val sceneImage = remember(demo.mood, demo.zone, equippedPaperTheme.id, isDark) {
+        WidgetPuppyAvatarRenderer.getSceneBitmap(
             context = context,
             mood = demo.mood,
             zone = demo.zone,
+            paperTheme = equippedPaperTheme,
             isDark = isDark
         ).asImageBitmap()
     }
@@ -202,62 +202,76 @@ fun HomeWidgetGuideDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // 실제 2×2 위젯 축소판 카드
-                    Column(
+                    // 실제 2×2 일러스트 위젯 프리뷰 카드
+                    Box(
                         modifier = Modifier
-                            .size(144.dp)
+                            .size(164.dp)
                             .clip(RoundedCornerShape(22.dp))
                             .background(cardSurface)
                             .border(2.2.dp, borderColor, RoundedCornerShape(22.dp))
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Image(
+                            bitmap = sceneImage,
+                            contentDescription = "위젯 미리보기 강아지 일러스트",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize()
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(streakBg.copy(alpha = 0.95f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = demo.streakText,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = streakText
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (isDark) Color(0xE61F2A22) else Color(0xEEFFFFFF)
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = demo.tierLabel,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeText
+                                    )
+                                }
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(streakBg)
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .background(badgeBg.copy(alpha = 0.96f))
+                                    .padding(horizontal = 10.dp, vertical = 2.5.dp)
                             ) {
                                 Text(
-                                    text = demo.streakText,
+                                    text = demo.bottomBadge,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = streakText
+                                    color = badgeText
                                 )
                             }
-                            Text(
-                                text = demo.tierLabel,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeText
-                            )
-                        }
-
-                        Image(
-                            bitmap = avatarImage,
-                            contentDescription = "위젯 미리보기 강아지 표정",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(72.dp)
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(badgeBg)
-                                .padding(horizontal = 9.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = demo.bottomBadge,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeText
-                            )
                         }
                     }
 
@@ -295,14 +309,14 @@ fun HomeWidgetGuideDialog(
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 WidgetGuideBullet(
-                    emoji = "🐶",
-                    title = "캘린더와 동일한 5단계 표정",
-                    body = "오늘 예측 점수에 따라 해맑 · 웃음 · 슬픔 · 화남 · 아픔 표정이 바로 바뀌어요."
+                    emoji = "🎨",
+                    title = "내 캘린더 테마 배경 & 자유로운 크기 조절",
+                    body = "적용한 캘린더 테마 일러스트가 위젯 배경에 반영되고, 홈 화면에서 1×1 · 2×1 · 2×2로 크기를 조절할 수 있어요."
                 )
                 WidgetGuideBullet(
                     emoji = "🚦",
-                    title = "74점(웃음/슬픔 경계) 3색 알림",
-                    body = "스트릭 유지 기준인 74점과의 여유 폭을 초록(여유)·주황(주의)·빨강(위험)으로 보여줘요."
+                    title = "5단계 표정 + 74점 경계 3색 알림",
+                    body = "해맑~아픔 5단계 표정과 74점 기준 여유 폭을 초록(여유)·주황(주의)·빨강(위험)으로 보여줘요."
                 )
                 WidgetGuideBullet(
                     emoji = "🔋",
@@ -324,11 +338,10 @@ fun HomeWidgetGuideDialog(
                         false
                     }
                     if (requested) {
-                        Toast.makeText(
+                        com.example.itv.presentation.components.ItvToast.success(
                             context,
-                            "홈 화면 추가 팝업이 열렸어요! 확인을 눌러 배치해 주세요.",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                            "홈 화면 추가 창을 띄웠어요. 확인을 눌러 위젯을 놓아 주세요"
+                        )
                     } else {
                         showManualSteps = true
                     }

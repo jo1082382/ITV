@@ -21,7 +21,8 @@ data class RestRecommendation(
     val category: String = "일반",
     val targetBodyPart: String = "전신",
     val isCombo: Boolean = false,
-    val targetCategoryTag: String = "ALL"
+    val targetCategoryTag: String = "ALL",
+    val durationTier: RestDurationOption = RestDurationOption.QUICK_30S
 )
 
 /**
@@ -82,7 +83,8 @@ object RestMissionCatalog {
             category = "눈·몸 복합 이완",
             targetBodyPart = "눈+전신",
             isCombo = true,
-            targetCategoryTag = "COMBO"
+            targetCategoryTag = "COMBO",
+            durationTier = RestDurationOption.QUICK_30S
         ),
         RestRecommendation(
             title = "먼 곳 바라보며 어깨 굴리기",
@@ -93,7 +95,8 @@ object RestMissionCatalog {
             category = "눈·몸 복합 이완",
             targetBodyPart = "눈+어깨",
             isCombo = true,
-            targetCategoryTag = "COMBO"
+            targetCategoryTag = "COMBO",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "눈 감고 목 뒤로 젖히기",
@@ -104,7 +107,8 @@ object RestMissionCatalog {
             category = "눈·몸 복합 이완",
             targetBodyPart = "눈+목",
             isCombo = true,
-            targetCategoryTag = "COMBO"
+            targetCategoryTag = "COMBO",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "손바닥 온기 눈 덮고 어깨 풀기",
@@ -115,7 +119,8 @@ object RestMissionCatalog {
             category = "눈·몸 복합 이완",
             targetBodyPart = "눈+어깨",
             isCombo = true,
-            targetCategoryTag = "COMBO"
+            targetCategoryTag = "COMBO",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "눈 감고 심호흡 · 허리 세우기",
@@ -126,7 +131,20 @@ object RestMissionCatalog {
             category = "눈·몸 복합 이완",
             targetBodyPart = "눈+허리",
             isCombo = true,
-            targetCategoryTag = "COMBO"
+            targetCategoryTag = "COMBO",
+            durationTier = RestDurationOption.QUICK_30S
+        ),
+        RestRecommendation(
+            title = "자리에서 일어나 전신 스트레칭",
+            action = "화면을 내려놓고 자리에서 일어나 창밖을 바라보며 목·어깨·허리를 천천히 3분간 풀어보세요.",
+            boldPhrases = listOf("자리에서 일어나 창밖을 바라보며 목·어깨·허리를 천천히 3분간 풀어보세요."),
+            icon = "",
+            targetPosture = null,
+            category = "눈·몸 복합 이완",
+            targetBodyPart = "눈+전신",
+            isCombo = true,
+            targetCategoryTag = "COMBO",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -142,7 +160,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "손목·손가락 풀기",
             targetBodyPart = "손목",
-            targetCategoryTag = "GAME"
+            targetCategoryTag = "GAME",
+            durationTier = RestDurationOption.QUICK_30S
         ),
         RestRecommendation(
             title = "엄지손가락 및 손목 털기",
@@ -152,7 +171,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "손목·손가락 풀기",
             targetBodyPart = "손목",
-            targetCategoryTag = "GAME"
+            targetCategoryTag = "GAME",
+            durationTier = RestDurationOption.QUICK_30S
         ),
         RestRecommendation(
             title = "손목 젖혀 당겨주기",
@@ -162,7 +182,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "전완근 이완",
             targetBodyPart = "손목",
-            targetCategoryTag = "GAME"
+            targetCategoryTag = "GAME",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "어깨 으쓱 올렸다 내리기",
@@ -172,7 +193,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "어깨 풀기",
             targetBodyPart = "어깨",
-            targetCategoryTag = "GAME"
+            targetCategoryTag = "GAME",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "주먹 쥐었다 펴기",
@@ -182,7 +204,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "손 풀기",
             targetBodyPart = "손목",
-            targetCategoryTag = "GAME"
+            targetCategoryTag = "GAME",
+            durationTier = RestDurationOption.QUICK_30S
         )
     )
 
@@ -198,7 +221,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "시신경 쿨다운",
             targetBodyPart = "눈",
-            targetCategoryTag = "SHORTFORM"
+            targetCategoryTag = "SHORTFORM",
+            durationTier = RestDurationOption.QUICK_30S
         ),
         RestRecommendation(
             title = "도파민 쿨다운 심호흡",
@@ -208,7 +232,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "두뇌 쿨다운",
             targetBodyPart = "두뇌쿨다운",
-            targetCategoryTag = "SHORTFORM"
+            targetCategoryTag = "SHORTFORM",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "관자놀이 지그시 누르기",
@@ -218,7 +243,19 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "시신경 쿨다운",
             targetBodyPart = "눈",
-            targetCategoryTag = "SHORTFORM"
+            targetCategoryTag = "SHORTFORM",
+            durationTier = RestDurationOption.STANDARD_1M
+        ),
+        RestRecommendation(
+            title = "화면 내려놓고 3분 두뇌 리셋",
+            action = "빠른 자극에서 잠시 벗어나 화면을 끄고 물 한 잔 마시거나 창밖을 보며 3분간 생각을 비워보세요.",
+            boldPhrases = listOf("물 한 잔 마시거나 창밖을 보며 3분간 생각을 비워보세요."),
+            icon = "",
+            targetPosture = null,
+            category = "두뇌 쿨다운",
+            targetBodyPart = "두뇌쿨다운",
+            targetCategoryTag = "SHORTFORM",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -234,7 +271,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "전신 순환",
             targetBodyPart = "전신",
-            targetCategoryTag = "DAY"
+            targetCategoryTag = "DAY",
+            durationTier = RestDurationOption.DEEP_3M
         ),
         RestRecommendation(
             title = "시원한 물 한 잔 마시기",
@@ -244,7 +282,19 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "수분 보충",
             targetBodyPart = "수분",
-            targetCategoryTag = "DAY"
+            targetCategoryTag = "DAY",
+            durationTier = RestDurationOption.DEEP_3M
+        ),
+        RestRecommendation(
+            title = "창문 열고 환기하며 3분 리프레시",
+            action = "잠시 창문을 열어 바깥 공기를 마시며 기지개를 켜고, 3분 동안 눈과 머리를 산뜻하게 환기해보세요.",
+            boldPhrases = listOf("바깥 공기를 마시며 기지개를 켜고, 3분 동안 눈과 머리를 산뜻하게 환기해보세요."),
+            icon = "",
+            targetPosture = null,
+            category = "전신 순환",
+            targetBodyPart = "전신",
+            targetCategoryTag = "DAY",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -257,7 +307,8 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "수면 유도 이완",
             targetBodyPart = "두뇌쿨다운",
-            targetCategoryTag = "NIGHT"
+            targetCategoryTag = "NIGHT",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "어두운 방 눈 온찜질",
@@ -267,7 +318,19 @@ object RestMissionCatalog {
             targetPosture = null,
             category = "수면 안구 휴식",
             targetBodyPart = "눈",
-            targetCategoryTag = "NIGHT"
+            targetCategoryTag = "NIGHT",
+            durationTier = RestDurationOption.STANDARD_1M
+        ),
+        RestRecommendation(
+            title = "3분 수면 전환 이완 호흡",
+            action = "화면을 끄고 침대나 의자에 편안히 기대어, 3분 동안 눈을 감고 천천히 호흡하며 하루의 긴장을 내려놓으세요.",
+            boldPhrases = listOf("3분 동안 눈을 감고 천천히 호흡하며 하루의 긴장을 내려놓으세요."),
+            icon = "",
+            targetPosture = null,
+            category = "수면 유도 이완",
+            targetBodyPart = "두뇌쿨다운",
+            targetCategoryTag = "NIGHT",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -282,7 +345,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.LYING_DOWN,
             category = "목 풀기",
-            targetBodyPart = "목"
+            targetBodyPart = "목",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "목 좌우 늘려주기",
@@ -291,7 +355,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.LYING_DOWN,
             category = "목 풀기",
-            targetBodyPart = "목"
+            targetBodyPart = "목",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "목 가볍게 돌리기",
@@ -300,7 +365,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.LYING_DOWN,
             category = "목 풀기",
-            targetBodyPart = "목"
+            targetBodyPart = "목",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "턱 당겨 자세 바로잡기",
@@ -309,7 +375,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.LYING_DOWN,
             category = "목 풀기",
-            targetBodyPart = "목"
+            targetBodyPart = "목",
+            durationTier = RestDurationOption.QUICK_30S
         )
     )
 
@@ -324,7 +391,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.SITTING_OR_STANDING,
             category = "어깨 풀기",
-            targetBodyPart = "어깨"
+            targetBodyPart = "어깨",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "기지개 켜며 등 펴기",
@@ -333,7 +401,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.SITTING_OR_STANDING,
             category = "어깨 풀기",
-            targetBodyPart = "어깨"
+            targetBodyPart = "어깨",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "가슴과 어깨 활짝 열기",
@@ -342,7 +411,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.SITTING_OR_STANDING,
             category = "어깨 풀기",
-            targetBodyPart = "어깨"
+            targetBodyPart = "어깨",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "팔 안아 당겨 어깨 풀기",
@@ -351,7 +421,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.SITTING_OR_STANDING,
             category = "어깨 풀기",
-            targetBodyPart = "어깨"
+            targetBodyPart = "어깨",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "손목과 손가락 털기",
@@ -360,7 +431,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.SITTING_OR_STANDING,
             category = "손목 풀기",
-            targetBodyPart = "어깨"
+            targetBodyPart = "어깨",
+            durationTier = RestDurationOption.QUICK_30S
         )
     )
 
@@ -375,7 +447,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = null,
             category = "허리 풀기",
-            targetBodyPart = "허리"
+            targetBodyPart = "허리",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "허리 좌우 비틀기",
@@ -384,7 +457,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = null,
             category = "허리 풀기",
-            targetBodyPart = "허리"
+            targetBodyPart = "허리",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "일어나서 몸 가볍게 털기",
@@ -393,7 +467,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = null,
             category = "전신 풀기",
-            targetBodyPart = "허리"
+            targetBodyPart = "허리",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -408,7 +483,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.TABLE_OR_DESK,
             category = "자세 바로잡기",
-            targetBodyPart = "목"
+            targetBodyPart = "목",
+            durationTier = RestDurationOption.QUICK_30S
         ),
         RestRecommendation(
             title = "뭉친 어깨 굴려주기",
@@ -417,7 +493,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.TABLE_OR_DESK,
             category = "어깨 풀기",
-            targetBodyPart = "어깨"
+            targetBodyPart = "어깨",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "먼 곳 바라보며 눈 쉬기",
@@ -426,7 +503,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.TABLE_OR_DESK,
             category = "눈 쉬기",
-            targetBodyPart = "눈"
+            targetBodyPart = "눈",
+            durationTier = RestDurationOption.QUICK_30S
         ),
         RestRecommendation(
             title = "시원한 물 한 모금",
@@ -435,7 +513,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = UserPosture.TABLE_OR_DESK,
             category = "휴식",
-            targetBodyPart = "수분"
+            targetBodyPart = "수분",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -445,12 +524,13 @@ object RestMissionCatalog {
     val GENERAL_RECOMMENDATIONS = listOf(
         RestRecommendation(
             title = "피로한 눈 감고 쉬기",
-            action = "화면을 오래 보아 눈이 피로해요. 눈을 지그시 감고 10초간 편안하게 쉬어주세요.",
-            boldPhrases = listOf("눈을 지그시 감고 10초간 편안하게 쉬어주세요."),
+            action = "화면을 오래 보아 눈이 피로해요. 눈을 지그시 감고 20초간 편안하게 쉬어주세요.",
+            boldPhrases = listOf("눈을 지그시 감고 20초간 편안하게 쉬어주세요."),
             icon = "",
             targetPosture = null,
             category = "눈 쉬기",
-            targetBodyPart = "눈"
+            targetBodyPart = "눈",
+            durationTier = RestDurationOption.QUICK_30S
         ),
         RestRecommendation(
             title = "깊은 심호흡으로 이완",
@@ -459,7 +539,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = null,
             category = "심호흡",
-            targetBodyPart = "두뇌쿨다운"
+            targetBodyPart = "두뇌쿨다운",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "손바닥으로 눈 덮기",
@@ -468,7 +549,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = null,
             category = "눈 쉬기",
-            targetBodyPart = "눈"
+            targetBodyPart = "눈",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "시원한 물 한 잔",
@@ -477,7 +559,8 @@ object RestMissionCatalog {
             icon = "",
             targetPosture = null,
             category = "휴식",
-            targetBodyPart = "수분"
+            targetBodyPart = "수분",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -486,13 +569,24 @@ object RestMissionCatalog {
     // =========================================================================
     val FACEDOWN_RECOMMENDATIONS = listOf(
         RestRecommendation(
+            title = "스마트폰 엎어두기 · 눈 쉬기",
+            action = "피로해진 눈과 뇌를 쉬게 해주세요. 스마트폰을 바닥에 엎어두고, 눈을 편안하게 감은 채 30초간 힘을 빼주세요.",
+            boldPhrases = listOf("스마트폰을 바닥에 엎어두고, 눈을 편안하게 감은 채 30초간 힘을 빼주세요."),
+            icon = "",
+            isFacedownRequired = true,
+            category = "엎어두고 휴식",
+            targetBodyPart = "엎어둠",
+            durationTier = RestDurationOption.QUICK_30S
+        ),
+        RestRecommendation(
             title = "스마트폰 엎어두기 · 기지개 켜기",
             action = "화면에서 완전히 손을 떼어주세요. 스마트폰을 바닥에 엎어두고, 허리를 곧게 펴며 두 팔을 쭉 뻗어 기지개를 켜주세요.",
             boldPhrases = listOf("스마트폰을 바닥에 엎어두고, 허리를 곧게 펴며 두 팔을 쭉 뻗어 기지개를 켜주세요."),
             icon = "",
             isFacedownRequired = true,
             category = "엎어두고 휴식",
-            targetBodyPart = "엎어둠"
+            targetBodyPart = "엎어둠",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "스마트폰 엎어두기 · 어깨 풀기",
@@ -501,7 +595,8 @@ object RestMissionCatalog {
             icon = "",
             isFacedownRequired = true,
             category = "엎어두고 휴식",
-            targetBodyPart = "엎어둠"
+            targetBodyPart = "엎어둠",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
             title = "스마트폰 엎어두기 · 허리 펴기",
@@ -510,16 +605,18 @@ object RestMissionCatalog {
             icon = "",
             isFacedownRequired = true,
             category = "엎어두고 휴식",
-            targetBodyPart = "엎어둠"
+            targetBodyPart = "엎어둠",
+            durationTier = RestDurationOption.STANDARD_1M
         ),
         RestRecommendation(
-            title = "스마트폰 엎어두기 · 눈 쉬기",
-            action = "피로해진 눈과 뇌를 쉬게 해주세요. 스마트폰을 바닥에 엎어두고, 눈을 편안하게 감은 채 굳은 몸에 힘을 빼주세요.",
-            boldPhrases = listOf("스마트폰을 바닥에 엎어두고, 눈을 편안하게 감은 채 굳은 몸에 힘을 빼주세요."),
+            title = "스마트폰 엎어두기 · 물 마시고 전신 리프레시",
+            action = "스마트폰을 바닥에 엎어두고 자리에서 잠시 일어나 물 한 잔을 마시며 3분 동안 눈과 몸을 완전히 리셋해보세요.",
+            boldPhrases = listOf("스마트폰을 바닥에 엎어두고 자리에서 잠시 일어나 물 한 잔을 마시며"),
             icon = "",
             isFacedownRequired = true,
             category = "엎어두고 휴식",
-            targetBodyPart = "엎어둠"
+            targetBodyPart = "엎어둠",
+            durationTier = RestDurationOption.DEEP_3M
         )
     )
 
@@ -538,20 +635,28 @@ object RestMissionCatalog {
     }
 
     /**
-     * 콤보 미션 1순위 판정, 센서/앱 카테고리 가중치 산정, 미션 쿨다운(최근 중복 배제)을
-     * 종합적으로 적용하여 최적의 맞춤형 휴식 미션을 선정합니다.
+     * 콤보 미션 1순위 판정, 센서/앱 카테고리 가중치 산정, 미션 쿨다운(최근 중복 배제),
+     * 그리고 선택된 휴식 시간([durationOption])에 어울리는 미션 매칭을 종합 적용해 선정합니다.
      */
     fun pick(
         posture: UserPosture,
         isStrong: Boolean,
         context: MissionSelectionContext? = null,
-        random: kotlin.random.Random = kotlin.random.Random.Default
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+        durationOption: RestDurationOption? = null,
+        recordCooldown: Boolean = true
     ): RestRecommendation {
         if (isStrong) {
-            val available = FACEDOWN_RECOMMENDATIONS.filterNot { MissionCooldownTracker.isCooldown(it.title) }
-                .ifEmpty { FACEDOWN_RECOMMENDATIONS }
+            val tierPool = if (durationOption != null) {
+                FACEDOWN_RECOMMENDATIONS.filter { it.durationTier == durationOption }
+                    .ifEmpty { FACEDOWN_RECOMMENDATIONS }
+            } else {
+                FACEDOWN_RECOMMENDATIONS
+            }
+            val available = tierPool.filterNot { MissionCooldownTracker.isCooldown(it.title) }
+                .ifEmpty { tierPool }
             val chosen = available.random(random)
-            MissionCooldownTracker.record(chosen.title)
+            if (recordCooldown) MissionCooldownTracker.record(chosen.title)
             return chosen
         }
 
@@ -562,11 +667,16 @@ object RestMissionCatalog {
             (ctx.isStationary || posture == UserPosture.LYING_DOWN || posture == UserPosture.SITTING_OR_STANDING)
 
         if (isLongformStatic) {
-            // 롱폼과 미동 없는 고정 자세가 중첩되면 콤보 미션(눈+몸 복합 이완)을 1순위로 즉시 선정
-            val availableCombos = COMBO_RECOMMENDATIONS.filterNot { MissionCooldownTracker.isCooldown(it.title) }
-            val pool = if (availableCombos.isNotEmpty()) availableCombos else COMBO_RECOMMENDATIONS
+            val comboCandidates = if (durationOption != null) {
+                COMBO_RECOMMENDATIONS.filter { it.durationTier == durationOption }
+                    .ifEmpty { COMBO_RECOMMENDATIONS }
+            } else {
+                COMBO_RECOMMENDATIONS
+            }
+            val availableCombos = comboCandidates.filterNot { MissionCooldownTracker.isCooldown(it.title) }
+            val pool = if (availableCombos.isNotEmpty()) availableCombos else comboCandidates
             val chosen = pool.random(random)
-            MissionCooldownTracker.record(chosen.title)
+            if (recordCooldown) MissionCooldownTracker.record(chosen.title)
             return chosen
         }
 
@@ -607,12 +717,45 @@ object RestMissionCatalog {
             candidatePool.addAll(ALL_RECOMMENDATIONS.filterNot { it.isFacedownRequired })
         }
 
+        // 선택된 휴식 시간 구간이 지정된 경우 해당 시간에 어울리는 미션만 필터링
+        val tierMatchedPool = if (durationOption != null) {
+            candidatePool.filter { it.durationTier == durationOption }
+                .ifEmpty {
+                    ALL_RECOMMENDATIONS.filter { !it.isFacedownRequired && it.durationTier == durationOption }
+                }
+                .ifEmpty { candidatePool }
+        } else {
+            candidatePool
+        }
+
         // 5단계: [쿨다운 시스템 적용] 최근 N회(기본 3회) 이내에 추천/수행된 미션 제외
-        val filteredPool = candidatePool.filterNot { MissionCooldownTracker.isCooldown(it.title) }
-        val finalPool = if (filteredPool.isNotEmpty()) filteredPool else candidatePool
+        val filteredPool = tierMatchedPool.filterNot { MissionCooldownTracker.isCooldown(it.title) }
+        val finalPool = if (filteredPool.isNotEmpty()) filteredPool else tierMatchedPool
 
         val chosen = finalPool.random(random)
-        MissionCooldownTracker.record(chosen.title)
+        if (recordCooldown) MissionCooldownTracker.record(chosen.title)
         return chosen
+    }
+
+    /**
+     * 30초 / 1분 / 3분 각 시간 선택지에 어울리는 맞춤형 미션을 한 번에 구성합니다.
+     * 미리보기 전환 시 쿨다운 이력을 오염시키지 않도록 recordCooldown = false로 선정합니다.
+     */
+    fun pickOptionsByDuration(
+        posture: UserPosture,
+        isStrong: Boolean,
+        context: MissionSelectionContext? = null,
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): Map<RestDurationOption, RestRecommendation> {
+        return RestDurationOption.entries.associateWith { option ->
+            pick(
+                posture = posture,
+                isStrong = isStrong,
+                context = context,
+                random = random,
+                durationOption = option,
+                recordCooldown = false
+            )
+        }
     }
 }

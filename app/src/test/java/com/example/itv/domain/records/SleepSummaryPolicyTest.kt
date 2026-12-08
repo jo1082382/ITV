@@ -276,4 +276,86 @@ class SleepSummaryPolicyTest {
         assertEquals(1, weekly!!.totalValidDays)
         assertNotNull(weekly.dayProfiles[date.dayOfWeek])
     }
+
+    @Test
+    fun `evaluateBedtimeCountdown transitions across daytime, pre-bedtime, window, and past-deadline`() {
+        val target = SleepSummaryPolicy.AdaptiveBedtimeTarget(
+            targetHour = 23,
+            targetMinute = 30,
+            recommendedHour = 23,
+            recommendedMinute = 0,
+            expectedWakeHour = 7,
+            expectedWakeMinute = 0,
+            sourceDescription = "테스트",
+            isDayOfWeekSpecific = false,
+            targetWakeDayOfWeek = java.time.DayOfWeek.TUESDAY,
+            recommendedEndHour = 0,
+            recommendedEndMinute = 0
+        )
+
+        val afternoon = SleepSummaryPolicy.evaluateBedtimeCountdown(
+            target = target,
+            now = ZonedDateTime.of(2026, 11, 16, 19, 30, 0, 0, zone)
+        )
+        assertEquals(SleepSummaryPolicy.BedtimeCountdownPhase.DAYTIME, afternoon.phase)
+        assertTrue(afternoon.headline.contains("3시간 30분"))
+
+        val preBedtime = SleepSummaryPolicy.evaluateBedtimeCountdown(
+            target = target,
+            now = ZonedDateTime.of(2026, 11, 16, 22, 15, 0, 0, zone)
+        )
+        assertEquals(SleepSummaryPolicy.BedtimeCountdownPhase.PRE_BEDTIME, preBedtime.phase)
+        assertTrue(preBedtime.headline.contains("45분"))
+
+        val inWindow = SleepSummaryPolicy.evaluateBedtimeCountdown(
+            target = target,
+            now = ZonedDateTime.of(2026, 11, 16, 23, 20, 0, 0, zone)
+        )
+        assertEquals(SleepSummaryPolicy.BedtimeCountdownPhase.IN_WINDOW, inWindow.phase)
+        assertTrue(inWindow.subLabel.contains("40분"))
+
+        val pastDeadline = SleepSummaryPolicy.evaluateBedtimeCountdown(
+            target = target,
+            now = ZonedDateTime.of(2026, 11, 17, 0, 35, 0, 0, zone)
+        )
+        assertEquals(SleepSummaryPolicy.BedtimeCountdownPhase.PAST_DEADLINE, pastDeadline.phase)
+        assertTrue(pastDeadline.headline.contains("+35분"))
+
+        val nextMorning = SleepSummaryPolicy.evaluateBedtimeCountdown(
+            target = target,
+            now = ZonedDateTime.of(2026, 11, 17, 8, 0, 0, 0, zone)
+        )
+        assertEquals(SleepSummaryPolicy.BedtimeCountdownPhase.DAYTIME, nextMorning.phase)
+        assertTrue(nextMorning.headline.contains("15시간"))
+    }
+
+    @Test
+    fun `computeWeeklySleepRhythmSummary counts healthy 7h nights and circular bedtime spread`() {
+        val today = LocalDate.of(2026, 11, 20)
+        fun seg(daysAgo: Long, bedH: Int, bedM: Int, durHours: Long): NightSegment {
+            val wakeDate = today.minusDays(daysAgo)
+            val bedDate = if (bedH >= 18) wakeDate.minusDays(1) else wakeDate
+            val start = ZonedDateTime.of(bedDate, java.time.LocalTime.of(bedH, bedM), zone).toInstant().toEpochMilli()
+            val end = start + durHours * 3_600_000L
+            return NightSegment(wakeDate = wakeDate, start = start, end = end, minutes = durHours * 60.0, briefWakeCount = 0)
+        }
+
+        val segments = listOf(
+            seg(0, 23, 50, 8), // 8h (healthy), 23:50
+            seg(1, 0, 10, 7),  // 7h (healthy), 00:10
+            seg(2, 0, 0, 5)    // 5h (short),   00:00
+        )
+
+        val summary = SleepSummaryPolicy.computeWeeklySleepRhythmSummary(
+            today = today,
+            segments = segments,
+            confirmations = emptyMap(),
+            zone = zone
+        )
+        assertEquals(3, summary.recordedDays)
+        assertEquals(2, summary.healthySleepDays)
+        assertNotNull(summary.bedtimeSpreadMinutes)
+        assertTrue("Circular spread around midnight (23:50, 00:00, 00:10) should be <= 15m", summary.bedtimeSpreadMinutes!! <= 15)
+        assertTrue(summary.stabilityLabel.contains("안정"))
+    }
 }

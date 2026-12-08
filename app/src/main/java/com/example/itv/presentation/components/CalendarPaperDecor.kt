@@ -6,28 +6,39 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.unit.IntSize
 import com.example.itv.domain.customization.CalendarPaperTheme
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * 선택한 [CalendarPaperTheme]에 맞는 일러스트 종이 배경과 장식 모티프를
  * 실제 홈 캘린더 카드와 상점 미리보기 카드에 1:1 동일하게 그려주는 공용 Modifier.
- * 날짜 숫자와 도장의 가독성을 최우선으로 유지하면서도 테마별 개성이 뚜렷하게 드러납니다.
+ * 정적 종이 패턴을 크기/테마/다크모드 변경 시 단 1회만 오프스크린 ImageBitmap으로 구워
+ * 스와이프·계절 파티클 틱 중 SW Path Mask 재생성 없이 drawImage 1회(~0.15ms)로 렌더링합니다.
  */
 fun Modifier.calendarPaperBackdrop(
     theme: CalendarPaperTheme,
     isDark: Boolean,
     isCompactPreview: Boolean = false
 ): Modifier = this.drawWithCache {
+    if (theme == CalendarPaperTheme.CLASSIC_GRID) {
+        return@drawWithCache onDrawBehind {}
+    }
+
     val primary = Color(if (isDark) theme.darkPrimaryArgb else theme.lightPrimaryArgb)
     val secondary = Color(if (isDark) theme.darkSecondaryArgb else theme.lightSecondaryArgb)
     val line = Color(if (isDark) theme.darkLineArgb else theme.lightLineArgb)
@@ -35,7 +46,7 @@ fun Modifier.calendarPaperBackdrop(
     val scale = if (isCompactPreview) 0.72f else 1f
     val alphaBoost = if (isCompactPreview) 1.25f else 1f
 
-    onDrawBehind {
+    val renderPaper: DrawScope.() -> Unit = {
         when (theme) {
             CalendarPaperTheme.CLASSIC_GRID -> Unit
 
@@ -91,6 +102,39 @@ fun Modifier.calendarPaperBackdrop(
                 scale = scale,
                 alphaBoost = alphaBoost
             )
+        }
+    }
+
+    val bw = size.width.roundToInt()
+    val bh = size.height.roundToInt()
+    val bakedPaper: ImageBitmap? = if (bw in 1..2160 && bh in 1..4096) {
+        runCatching {
+            val img = ImageBitmap(
+                width = bw,
+                height = bh,
+                config = ImageBitmapConfig.Argb8888,
+                hasAlpha = true
+            )
+            val drawScope = CanvasDrawScope()
+            drawScope.draw(
+                density = this,
+                layoutDirection = layoutDirection,
+                canvas = Canvas(img),
+                size = Size(bw.toFloat(), bh.toFloat()),
+                block = renderPaper
+            )
+            img
+        }.getOrNull()
+    } else {
+        null
+    }
+    val dstSize = IntSize(bw.coerceAtLeast(1), bh.coerceAtLeast(1))
+
+    onDrawBehind {
+        if (bakedPaper != null) {
+            drawImage(image = bakedPaper, dstSize = dstSize)
+        } else {
+            renderPaper()
         }
     }
 }

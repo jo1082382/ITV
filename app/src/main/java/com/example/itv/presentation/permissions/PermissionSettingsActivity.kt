@@ -29,7 +29,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -79,20 +78,36 @@ class PermissionSettingsActivity : ComponentActivity() {
         val usage = screenState.data.usage
         val overlay = screenState.data.overlay
 
-        Scaffold { padding ->
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                com.example.itv.presentation.components.ItvSubScreenTopBar(
+                    title = "권한 설정",
+                    onNavigateBack = { finish() }
+                )
+            }
+        ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                 if (screenState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                TextButton(onClick = { finish() }) { Text("‹ 돌아가기") }
-                Text("권한", style = MaterialTheme.typography.headlineMedium)
-                Text("항목을 누르면 설명과 설정 버튼을 볼 수 있습니다.", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "항목을 누르면 설명과 설정 버튼을 볼 수 있어요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 16.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
-                        OutlinedCard(
+                        com.example.itv.presentation.components.ItvTactileCard(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-                            colors = CardDefaults.outlinedCardColors(containerColor = com.example.itv.presentation.components.ItvMint)
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                            containerColor = com.example.itv.presentation.components.ItvMint,
+                            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+                            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+                            borderWidth = 1.6.dp,
+                            shadowOffsetX = 1.5.dp,
+                            shadowOffsetY = 3.dp
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
@@ -111,7 +126,7 @@ class PermissionSettingsActivity : ComponentActivity() {
                                     )
                                 }
                                 Text(
-                                    "앱 사용시간 확인 및 휴식 코칭을 위해 기기 내에서 숏폼 사용량을 측정하는 것에 동의합니다.\n(화면 본문·입력 문자·화면 이미지는 일체 수집/저장/전송하지 않습니다)",
+                                    "앱 사용시간 확인과 휴식 코칭을 위해 기기 안에서 숏폼 사용량을 측정하는 데 동의해요.\n(화면 본문·입력 문자·화면 이미지는 일체 수집·저장·전송하지 않아요)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -119,19 +134,19 @@ class PermissionSettingsActivity : ComponentActivity() {
                         }
                     }
                     item { FoldPermission("사용 정보 접근", usage,
-                        "전체·앱별 사용시간을 조회하는 권한입니다. 허용되지 않으면 사용량을 조회할 수 없습니다.") { openSystem(false) } }
+                        "전체·앱별 사용시간을 확인하는 권한이에요. 허용하지 않으면 사용량을 불러올 수 없어요.") { openSystem(false) } }
                     item { FoldPermission("다른 앱 위에 표시", overlay,
-                        "다른 앱을 사용하는 중 강아지 개입과 휴식 완료 창을 표시하는 권한입니다.") { openSystem(true) } }
+                        "다른 앱을 쓰는 중 강아지 개입과 휴식 완료 창을 띄우는 권한이에요.") { openSystem(true) } }
                     item { FoldPermission("접근성 서비스", guardConnected,
-                        "릴스·쇼츠 화면과 전환을 판별하고, 메시지나 댓글 작성 중에는 개입을 보류하는 권한입니다. (화면 내용·입력 문자는 일체 읽거나 저장하지 않습니다)") { openAccessibility(standalone = true) } }
+                        "릴스·쇼츠 화면과 전환을 판별하고, 메시지나 댓글을 쓰는 중에는 개입을 보류하는 권한이에요. (화면 내용·입력 문자는 일체 읽거나 저장하지 않아요)") { openAccessibility(standalone = true) } }
                     item { FoldPermission("휴식 제안 알림", notifications,
-                        "휴식 제안 알림을 표시합니다. 앱 알림 허용과 제안 알림 채널 상태를 함께 확인합니다.") { openNotifications() } }
+                        "휴식 제안 알림을 보내드려요. 앱 알림 허용과 제안 알림 채널 상태를 함께 확인해요.") { openNotifications() } }
                     item { FoldPermission("감시 상태 알림", monitorVisible,
-                        "관측 서비스의 실행 상태를 알리는 채널입니다. 이 채널을 숨기는 것만으로 관측이 중지되지는 않습니다.") {
+                        "관측 서비스 실행 상태를 알리는 채널이에요. 이 채널을 숨겨도 관측이 꺼지지는 않아요.") {
                         try { startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                             .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
                             .putExtra(Settings.EXTRA_CHANNEL_ID, com.example.itv.composition.CoachingAccess.MONITOR)) }
-                        catch (_: Exception) { settingsService.showMessage("기기 설정에서 ITV의 알림 채널을 확인하세요.") }
+                        catch (_: Exception) { settingsService.showMessage("기기 설정에서 ITV의 알림 채널을 확인해 주세요.") }
                     } }
                     item { notice?.let { Text(it) } }
                     item(key = "permissions_support_help") {
@@ -151,9 +166,17 @@ class PermissionSettingsActivity : ComponentActivity() {
     @Composable
     private fun FoldPermission(title: String, allowed: Boolean?, explanation: String, action: () -> Unit) {
         var expanded by remember { mutableStateOf(false) }
-        OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(
-            containerColor = com.example.itv.presentation.components.ItvMint)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        com.example.itv.presentation.components.ItvTactileCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            containerColor = com.example.itv.presentation.components.ItvCardSurface,
+            borderColor = com.example.itv.presentation.components.ItvInkBorder,
+            shadowColor = com.example.itv.presentation.components.ItvInkShadow,
+            borderWidth = 1.6.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 3.dp
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
                     androidx.compose.foundation.Canvas(Modifier.size(12.dp)) {
                         drawCircle(when(allowed) {
@@ -170,8 +193,13 @@ class PermissionSettingsActivity : ComponentActivity() {
                     Text(if(expanded) "∧" else "∨")
                 }
                 if (expanded) {
-                    Text(explanation, style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = action) { Text("설정 열기") }
+                    Text(explanation, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    com.example.itv.presentation.components.ItvTactileActionButton(
+                        text = "설정 열기",
+                        onClick = action,
+                        primary = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -193,44 +221,46 @@ class PermissionSettingsActivity : ComponentActivity() {
             val overlay = screenState.data.overlay
             val history = screenState.data.history
             ITVTheme {
+                com.example.itv.presentation.components.ItvToastHost(bottomOffset = 88.dp)
                 if (showAccessibilityDisclosure) {
-                    AlertDialog(
-                        onDismissRequest = { showAccessibilityDisclosure = false },
-                        title = { Text("작성 중 방해하지 않기 · 접근성 안내") },
-                        text = {
-                            Text(
-                                "목적: 작성 중 개입을 보류하고, 릴스·쇼츠 화면과 전환을 구조로 판별하여 사용량 기록 및 전환 시점 개입에 사용합니다.\n\n" +
-                                "확인 항목: 전면 앱 식별 정보, 키보드 창 유무, 입력란의 표시 여부와 포커스 등 화면 구조입니다. 기기 안에서 일시적으로 검사합니다.\n\n" +
-                                "메시지 본문·입력 문자·화면 이미지는 읽거나 저장·전송하지 않습니다. 다만 Android 접근성 권한 자체는 화면 내용에 접근할 수 있는 강한 권한입니다.\n\n" +
-                                "허용은 선택 사항이며 Android 접근성 설정에서 직접 켜거나 끌 수 있습니다. 허용하지 않으면 현재 테스트의 개입은 보류되고, 홈·목표 설정은 계속 사용할 수 있습니다.",
-                                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                showAccessibilityDisclosure = false
-                                launchAccessibilitySystemSettings()
-                            }) { Text("확인하고 접근성 설정 열기") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showAccessibilityDisclosure = false }) { Text("나중에") }
+                    com.example.itv.presentation.components.ItvTactileConfirmDialog(
+                        onDismiss = { showAccessibilityDisclosure = false },
+                        title = "접근성 권한 안내",
+                        subtitle = "작성 중 방해하지 않기 · 릴스/쇼츠 감지",
+                        confirmLabel = "접근성 설정 열기",
+                        dismissLabel = "나중에",
+                        onConfirm = {
+                            showAccessibilityDisclosure = false
+                            launchAccessibilitySystemSettings()
                         }
-                    )
+                    ) {
+                        Text(
+                            "목적: 메시지를 쓰는 중에는 개입을 보류하고, 릴스·쇼츠 화면과 전환을 구조로 판별해 사용량 기록과 전환 시점 개입에 사용해요.\n\n" +
+                            "확인 항목: 전면 앱 식별 정보, 키보드 창 유무, 입력란의 표시 여부와 포커스 등 화면 구조만 기기 안에서 일시적으로 확인해요.\n\n" +
+                            "메시지 본문·입력 문자·화면 이미지는 일체 읽거나 저장·전송하지 않아요. 다만 Android 접근성 권한 자체는 화면 구조에 접근하는 권한이에요.\n\n" +
+                            "허용은 선택 사항이며 기기 설정에서 언제든 켜고 끌 수 있어요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            lineHeight = androidx.compose.ui.unit.TextUnit(19f, androidx.compose.ui.unit.TextUnitType.Sp)
+                        )
+                    }
                 }
                 if (intent.getBooleanExtra("permissions_only", false)) {
                     StandalonePermissions()
                     return@ITVTheme
                 }
-                if (showJournalDelete) AlertDialog(
-                    onDismissRequest = { showJournalDelete = false },
-                    title = { Text("개입 결과 기록을 삭제할까요?") },
-                    text = { Text("최근 개입 이벤트만 삭제합니다. 미션 누적 통계·사용량 통계·진행 중인 미션은 유지됩니다.") },
-                    confirmButton = { TextButton(onClick = {
-                        settingsService.clearJournal()
-                        showJournalDelete = false
-                    }) { Text("삭제") } },
-                    dismissButton = { TextButton(onClick = { showJournalDelete = false }) { Text("취소") } }
-                )
+                if (showJournalDelete) {
+                    com.example.itv.presentation.components.ItvTactileConfirmDialog(
+                        onDismiss = { showJournalDelete = false },
+                        title = "개입 결과 기록을 삭제할까요?",
+                        message = "최근 개입 이벤트만 지워져요. 미션 누적 통계·사용량 통계·진행 중인 미션은 그대로 유지돼요.",
+                        confirmLabel = "삭제",
+                        confirmDestructive = true,
+                        onConfirm = {
+                            settingsService.clearJournal()
+                            showJournalDelete = false
+                        }
+                    )
+                }
                 LaunchedEffect(selectedPage) {
                     while (true) {
                         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -242,11 +272,18 @@ class PermissionSettingsActivity : ComponentActivity() {
                 val diagnostics = screenState.diagnostics
                 val journalRows = diagnostics.journal
                 val missionCounts = diagnostics.missionCounts
-                Scaffold { padding ->
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    topBar = {
+                        com.example.itv.presentation.components.ItvSubScreenTopBar(
+                            title = "개발용 통합 상태",
+                            onNavigateBack = { finish() }
+                        )
+                    }
+                ) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                         if (screenState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        TextButton(onClick = { finish() }) { Text("‹ 설정으로 돌아가기") }
-                        Text("개발용 통합 상태", style = MaterialTheme.typography.headlineSmall)
+                        Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { openAccessibility() }, modifier = Modifier.weight(1f)) { Text("접근성 설정") }
                             OutlinedButton(onClick = { selectedPage = 2 }, modifier = Modifier.weight(1f)) { Text("구조 테스트") }
@@ -544,7 +581,7 @@ items(history.size) { index -> Text(history[index], style = MaterialTheme.typogr
         try {
             startActivity(Intent(action))
             android.widget.Toast.makeText(this,
-                "이 기기에서는 목록에서 ITV를 선택해 주세요.", android.widget.Toast.LENGTH_LONG).show()
+                "이 기기에서는 목록에서 ITV를 직접 선택해 주세요", android.widget.Toast.LENGTH_LONG).show()
             return
         } catch (_: Exception) {
             // Last resort: the app information page.
@@ -552,7 +589,7 @@ items(history.size) { index -> Text(history[index], style = MaterialTheme.typogr
         try {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
             android.widget.Toast.makeText(this,
-                "권한 전용 화면을 열지 못했습니다. 특별한 앱 접근에서 ITV를 확인해 주세요.",
+                "권한 화면을 바로 열지 못했어요. 특별한 앱 접근에서 ITV를 확인해 주세요",
                 android.widget.Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
             settingsService.showMessage("시스템 화면을 열 수 없습니다. 기기 설정에서 ITV의 특별한 앱 접근 권한을 확인하세요.")

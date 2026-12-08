@@ -68,6 +68,7 @@ import com.example.itv.domain.records.DailyHealthTier
 import com.example.itv.domain.reward.CalendarStreakPolicy
 import com.example.itv.domain.reward.StampStreakGrantResult
 import com.example.itv.domain.reward.StreakBreakPromptState
+import com.example.itv.domain.reward.DailyStampCyclePolicy
 import com.example.itv.domain.reward.StreakProtectionSource
 import com.example.itv.presentation.components.DogChewIcon
 import com.example.itv.presentation.components.ItvGreen
@@ -80,6 +81,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
@@ -189,11 +193,26 @@ internal object DailyStampPrefs {
     private const val KEY_LAST_AUTO_RITUAL_DATE = "last_auto_ritual_date"
     private const val KEY_SELECTED_CHARACTER_ID = "selected_character_id"
 
+    private val _cycleKeyState = MutableStateFlow<String?>(null)
+    val cycleKeyState: StateFlow<String?> = _cycleKeyState.asStateFlow()
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     fun getStampedDates(context: Context): Set<String> =
         prefs(context).getStringSet(KEY_STAMPED_DATES, emptySet())?.toSet() ?: emptySet()
+
+    /**
+     * 현재 도장 주기 키("스탬프를 찍은 후부터 다음 스탬프를 찍기 전까지").
+     * 캐릭터 쓰다듬기 보상·화해, 추후 일일 광고·일일 미션 한도의 공통 초기화 기준으로 사용됩니다.
+     */
+    fun getCurrentCycleKey(context: Context): String {
+        val cycleKey = DailyStampCyclePolicy.resolveCycleKey(getStampedDates(context))
+        if (_cycleKeyState.value != cycleKey) {
+            _cycleKeyState.value = cycleKey
+        }
+        return cycleKey
+    }
 
     fun isDateStamped(context: Context, date: LocalDate): Boolean =
         date.toString() in getStampedDates(context)
@@ -201,6 +220,7 @@ internal object DailyStampPrefs {
     fun markDateStamped(context: Context, date: LocalDate): Set<String> {
         val next = getStampedDates(context) + date.toString()
         prefs(context).edit().putStringSet(KEY_STAMPED_DATES, next).apply()
+        _cycleKeyState.value = DailyStampCyclePolicy.resolveCycleKey(next)
         return next
     }
 
@@ -230,10 +250,12 @@ internal object DailyStampPrefs {
             editor.putString(KEY_SELECTED_CHARACTER_ID, selectedCharacterId)
         }
         editor.commit()
+        _cycleKeyState.value = DailyStampCyclePolicy.resolveCycleKey(mergedDates)
     }
 
     fun clear(context: Context) {
         prefs(context).edit().clear().commit()
+        _cycleKeyState.value = DailyStampCyclePolicy.INITIAL_PRE_STAMP_CYCLE_KEY
     }
 }
 

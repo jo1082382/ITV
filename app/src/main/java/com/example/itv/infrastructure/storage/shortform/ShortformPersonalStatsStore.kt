@@ -13,6 +13,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Tracks per-app shortform session history on-device and computes personalized
@@ -392,7 +394,7 @@ internal object ShortformPersonalStatsStore {
             if (run.durationMs >= MIN_VALID_SESSION_MS) {
                 val endWall = (run.startWallMs + run.durationMs).coerceAtLeast(run.startWallMs)
                 upsertRunToHistory(pkg, run, if (endWall > 0L) endWall else nowWall)
-                persist()
+                persistAsync()
             }
             run.reset()
         }
@@ -820,7 +822,7 @@ internal object ShortformPersonalStatsStore {
         }
         initialized = true
         if (sessions.size != beforeCount) {
-            persist()
+            persistAsync()
         }
     }
 
@@ -863,7 +865,7 @@ internal object ShortformPersonalStatsStore {
             if (run.durationMs >= MIN_VALID_SESSION_MS && nowElapsed - run.lastPersistElapsed >= 5000L) {
                 upsertRunToHistory(pkg, run, nowWall)
                 run.lastPersistElapsed = nowElapsed
-                persist()
+                persistAsync()
             }
         } else if (sameAppSafe && run.id.isNotEmpty()) {
             run.nonConfirmedSince = 0L
@@ -873,7 +875,7 @@ internal object ShortformPersonalStatsStore {
                 if (nowElapsed - run.nonConfirmedSince >= SESSION_GRACE_MS) {
                     if (run.durationMs >= MIN_VALID_SESSION_MS) {
                         upsertRunToHistory(pkg, run, nowWall)
-                        persist()
+                        persistAsync()
                     }
                     run.reset()
                 }
@@ -910,8 +912,10 @@ internal object ShortformPersonalStatsStore {
             run.swipes++
             if (run.durationMs >= MIN_VALID_SESSION_MS) {
                 upsertRunToHistory(pkg, run, nowWall)
-                run.lastPersistElapsed = nowElapsed
-                persist()
+                if (nowElapsed - run.lastPersistElapsed >= 5000L) {
+                    run.lastPersistElapsed = nowElapsed
+                    persistAsync()
+                }
             }
         }
     }
@@ -919,14 +923,16 @@ internal object ShortformPersonalStatsStore {
     @Synchronized
     fun clear(context: Context) {
         ensureInitialized(context)
+        pendingAsyncPersist.set(null)
         sessions.clear()
         runs.values.forEach { it.reset() }
-        persist()
+        persistNow()
     }
 
     @Synchronized
     fun deleteAllAndReset(context: Context) {
         val appCtx = context.applicationContext
+        pendingAsyncPersist.set(null)
         sessions.clear()
         runs.values.forEach { it.reset() }
         runCatching { file?.delete() }
@@ -959,7 +965,8 @@ internal object ShortformPersonalStatsStore {
             .let { list -> if (list.size > MAX_STORED_SESSIONS) list.takeLast(MAX_STORED_SESSIONS) else list }
         sessions.clear()
         sessions.addAll(merged)
-        persist()
+        pendingAsyncPersist.set(null)
+        persistNow()
     }
 
     private fun upsertRunToHistory(pkg: String, run: ActiveRun, nowWall: Long) {
@@ -989,30 +996,57 @@ internal object ShortformPersonalStatsStore {
         }
     }
 
-    private fun persist() {
+    private val persistWriteLock = Any()
+    private val pendingAsyncPersist = AtomicReference<Pair<AtomicFile, List<SessionRecord>>?>(null)
+    private val persistExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ItvShortformStatsIO").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
+
+    private fun persistAsync() {
         val target = file ?: return
-        var stream: java.io.FileOutputStream? = null
-        try {
-            val root = JSONObject()
-            val arr = JSONArray()
-            for (s in sessions) {
-                arr.put(
-                    JSONObject()
-                        .put("id", s.id)
-                        .put("pkg", s.packageName)
-                        .put("date", s.date)
-                        .put("startWallMs", s.startWallMs)
-                        .put("updatedWallMs", s.updatedWallMs)
-                        .put("durationMs", s.durationMs)
-                        .put("swipes", s.swipes)
-                )
+        val snapshot = sessions.toList()
+        val hadPending = pendingAsyncPersist.getAndSet(target to snapshot) != null
+        if (!hadPending) {
+            persistExecutor.execute {
+                val payload = pendingAsyncPersist.getAndSet(null) ?: return@execute
+                writeSnapshotToDisk(payload.first, payload.second)
             }
-            root.put("sessions", arr)
-            stream = target.startWrite()
-            stream.write(root.toString().toByteArray(Charsets.UTF_8))
-            target.finishWrite(stream)
-        } catch (_: Exception) {
-            stream?.let { runCatching { target.failWrite(it) } }
+        }
+    }
+
+    private fun persistNow() {
+        val target = file ?: return
+        writeSnapshotToDisk(target, sessions.toList())
+    }
+
+    private fun writeSnapshotToDisk(target: AtomicFile, snapshot: List<SessionRecord>) {
+        synchronized(persistWriteLock) {
+            var stream: java.io.FileOutputStream? = null
+            try {
+                val root = JSONObject()
+                val arr = JSONArray()
+                for (s in snapshot) {
+                    arr.put(
+                        JSONObject()
+                            .put("id", s.id)
+                            .put("pkg", s.packageName)
+                            .put("date", s.date)
+                            .put("startWallMs", s.startWallMs)
+                            .put("updatedWallMs", s.updatedWallMs)
+                            .put("durationMs", s.durationMs)
+                            .put("swipes", s.swipes)
+                    )
+                }
+                root.put("sessions", arr)
+                stream = target.startWrite()
+                stream.write(root.toString().toByteArray(Charsets.UTF_8))
+                target.finishWrite(stream)
+            } catch (_: Exception) {
+                stream?.let { runCatching { target.failWrite(it) } }
+            }
         }
     }
 

@@ -276,7 +276,8 @@ object ContextualPreInterventionPolicy {
         isLyingDown: Boolean = false,
         isEveningOrNight: Boolean = false,
         recommendedRangeMinutes: Int? = null,
-        recommendedWindowLabel: String? = null
+        recommendedWindowLabel: String? = null,
+        isIrregularBedtimePattern: Boolean = false
     ): PreInterventionDecision? {
         if (alreadyTriggeredInSession) return null
         if (isOccluded) return null
@@ -319,8 +320,12 @@ object ContextualPreInterventionPolicy {
             (rangeWidth!! - bedtimeDistanceMinutes!!).coerceAtLeast(1)
         } else null
 
+        // D안: 취침 시각 변동이 큰 불규칙 수면 패턴일 때는 밝은 방에서 시각만으로 취침 사전 개입을 띄우지 않고,
+        // 어두운 방(암실) 등 환경·행동 신호가 확인될 때만 취침 케어 흐름으로 진입합니다.
+        val allowClockOnlyLitBedtime = !isIrregularBedtimePattern
+
         // 1순위: 추정·목표 취침 시각 초과 또는 권장 취침 마감 초과 (암실이면 더 빠르게, 밝은 방이어도 경고)
-        if (postBedtime) {
+        if (postBedtime && (isDark || allowClockOnlyLitBedtime)) {
             val ready = if (isDark) {
                 val minUsed = if (isTestMode) TEST_POST_BEDTIME_DARK_MIN_USED_MS else POST_BEDTIME_DARK_MIN_USED_MS
                 val minDark = if (isTestMode) TEST_POST_BEDTIME_DARK_MIN_DARK_MS else POST_BEDTIME_DARK_MIN_DARK_MS
@@ -364,7 +369,7 @@ object ContextualPreInterventionPolicy {
         }
 
         // 3순위: 권장 취침 시간대 진행 중 (예: 23:00~00:00 구간 안 · 골든타임 수면 안내)
-        if (inRecommendedWindow && remainToRecommendedEndMin != null) {
+        if (inRecommendedWindow && remainToRecommendedEndMin != null && (isDark || allowClockOnlyLitBedtime)) {
             val ready = if (isDark) {
                 val minUsed = if (isTestMode) TEST_IN_RECOMMENDED_BEDTIME_DARK_MIN_USED_MS else IN_RECOMMENDED_BEDTIME_DARK_MIN_USED_MS
                 val minDark = if (isTestMode) TEST_IN_RECOMMENDED_BEDTIME_DARK_MIN_DARK_MS else IN_RECOMMENDED_BEDTIME_DARK_MIN_DARK_MS
@@ -384,7 +389,7 @@ object ContextualPreInterventionPolicy {
         }
 
         // 4순위: 취침 준비 시간 (취침 전 1시간 이내 · 암실/조명 모두 지원)
-        if (preBedtimePrep) {
+        if (preBedtimePrep && (isDark || allowClockOnlyLitBedtime)) {
             val ready = if (isDark) {
                 val minUsed = if (isTestMode) TEST_PRE_BEDTIME_DARK_MIN_USED_MS else PRE_BEDTIME_DARK_MIN_USED_MS
                 val minDark = if (isTestMode) TEST_PRE_BEDTIME_DARK_MIN_DARK_MS else PRE_BEDTIME_DARK_MIN_DARK_MS
@@ -589,7 +594,7 @@ object ContextualPreInterventionPolicy {
             bubbleContent = OfferBubbleContent(
                 badges = badges,
                 headline = "어두운데 화면이 밝아요 👀",
-                subline = "눈 피로가 커져요 · 터치해 쉬기"
+                subline = "방 불·무드등을 켜거나 밝기를 낮춰보세요 💡"
             )
         )
     }

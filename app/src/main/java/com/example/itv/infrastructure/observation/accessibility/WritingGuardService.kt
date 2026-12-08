@@ -31,7 +31,7 @@ open class WritingGuardService : AccessibilityService() {
         "com.android.mms", "org.telegram.messenger", "jp.naver.line.android"
     )
     @Volatile private var ownScreen = false
-    @Volatile private var dormantInfoApplied = false
+    @Volatile private var appliedDormantMode: Boolean? = null
     @Volatile private var lastOwnCheck = 0L
     @Volatile private var lastFullScanAt = 0L
     @Volatile private var lastExternalWindowPkg: String? = null
@@ -76,15 +76,14 @@ open class WritingGuardService : AccessibilityService() {
      *   writing protection, Reels/Shorts/Longform detection, and foreground app tracking.
      */
     private fun applyServiceInfo(inOwnApp: Boolean) {
-        if (dormantInfoApplied == inOwnApp && serviceInfo != null) {
-            if (inOwnApp) onDormantModeAppliedListener?.invoke()
+        if (appliedDormantMode == inOwnApp) {
             return
         }
         try {
             val info = serviceInfo ?: return
             WritingGuardServiceInfoPolicy.configure(info, inOwnApp = inOwnApp)
             serviceInfo = info
-            dormantInfoApplied = inOwnApp
+            appliedDormantMode = inOwnApp
             if (inOwnApp) {
                 onDormantModeAppliedListener?.invoke()
             }
@@ -165,7 +164,7 @@ open class WritingGuardService : AccessibilityService() {
         }
         com.example.itv.infrastructure.jev.JevObservationHub.foreground(pkg)
         ownScreen = false
-        if (dormantInfoApplied) {
+        if (appliedDormantMode == true) {
             mainHandler.post { applyServiceInfo(inOwnApp = false) }
         }
         lastFullScanAt = SystemClock.elapsedRealtime()
@@ -200,7 +199,7 @@ open class WritingGuardService : AccessibilityService() {
         super.onServiceConnected()
         activeInstance = this
         WritingGuard.connected = true
-        dormantInfoApplied = false
+        appliedDormantMode = null
         val worker = ensureWorkerHandler()
         if (WritingGuard.inAppForeground) {
             applyServiceInfo(inOwnApp = true)
@@ -289,7 +288,7 @@ open class WritingGuardService : AccessibilityService() {
                 className = e.className?.toString()
             )
             // If we were dormant on ownScreen and just switched to an external app, wake polling cleanly.
-            if (ownScreen || dormantInfoApplied) {
+            if (ownScreen || appliedDormantMode == true) {
                 wakeForExternalApp()
                 return
             }
@@ -419,7 +418,7 @@ open class WritingGuardService : AccessibilityService() {
         YoutubeProbe.clearBaseline()
         com.example.itv.infrastructure.storage.shortform.ShortformStores.pause()
         pendingScan.set(false)
-        dormantInfoApplied = false
+        appliedDormantMode = null
         mainHandler.removeCallbacksAndMessages(null)
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()

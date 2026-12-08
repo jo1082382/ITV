@@ -36,7 +36,7 @@ class YoutubeProbeActivity:ComponentActivity() {
         button("결과 복사"){
             val clipboard=getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("쇼츠 항목 위치 테스트",diagnostic.report()))
-            Toast.makeText(this,"결과를 복사했습니다",Toast.LENGTH_SHORT).show()
+            Toast.makeText(this,"결과를 복사했어요",Toast.LENGTH_SHORT).show()
         }
         button("접근성 설정"){startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))}
         info=TextView(this).apply{setTextIsSelectable(true);textSize=12f};column.addView(info)
